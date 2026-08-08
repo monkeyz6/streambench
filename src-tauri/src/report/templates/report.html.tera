@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ title }}</title>
+<script>
+/* 主题先于样式生效，防止刷新闪色；首次打开（无历史偏好）默认浅色 */
+(function () {
+  var t = 'light';
+  try { t = localStorage.getItem('sb-report-theme') || 'light'; } catch (e) { /* noop */ }
+  document.documentElement.setAttribute('data-theme', t);
+})();
+</script>
+<style>
+/* StreamBench 自包含报告 —— 与应用同款玻璃拟态，深/浅双主题（token 移植自 theme.css） */
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html[data-theme="dark"] {
+  --bg: #0b0b13; --glass: #14141f; --glass2: #191927; --inputBg: #191926;
+  --glassBorder: rgba(255,255,255,.07); --glassBorder2: rgba(255,255,255,.1);
+  --hl: rgba(255,255,255,.05); --ink: #f2f3f8; --sub: #9fa3b8; --sub2: #c6cad9;
+  --mut: #63687f; --acc: #ff8a3d; --accA: #ff7a2f; --accB: #ffb45c;
+  --accT: 255,138,61; --dim: rgba(255,255,255,.07); --line: rgba(255,255,255,.05);
+  --warn: #e8b345; --bad: #f0566a; --tipBg: rgba(24,24,36,.97); --tipInk: #f2f3f8;
+}
+html[data-theme="light"] {
+  --bg: #f3f3f6; --glass: #ffffff; --glass2: #f7f7fa; --inputBg: #f7f7fa;
+  --glassBorder: rgba(22,24,44,.08); --glassBorder2: rgba(22,24,44,.1);
+  --hl: rgba(255,255,255,.9); --ink: #1a1c2e; --sub: #5c6076; --sub2: #3c405a;
+  --mut: #9094ab; --acc: #cf5b10; --accA: #f07524; --accB: #ffb45c;
+  --accT: 240,117,36; --dim: rgba(22,24,44,.06); --line: rgba(22,24,44,.05);
+  --warn: #96660f; --bad: #d3453a; --tipBg: rgba(24,24,36,.97); --tipInk: #f2f3f8;
+}
+body {
+  background: var(--bg); color: var(--ink);
+  font-family: 'Space Grotesk', -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  padding: 28px clamp(12px, 4vw, 40px) 40px;
+  transition: background .2s ease, color .2s ease;
+}
+.mono { font-family: ui-monospace, 'JetBrains Mono', 'SF Mono', Menlo, monospace; }
+.wrap { max-width: 1180px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+.eyebrow { font-family: ui-monospace, monospace; font-size: 10.5px; letter-spacing: 3px; color: var(--acc); }
+h1 { font-size: 28px; font-weight: 700; letter-spacing: -.4px; }
+.badge { font-size: 11px; font-weight: 600; padding: 3px 10px; border-radius: 10px; background: rgba(var(--accT),.15); color: var(--acc); vertical-align: 4px; margin-left: 10px; }
+.badge.aborted { background: rgba(232,179,69,.16); color: var(--warn); }
+.subline { font-size: 12px; color: var(--sub); margin-top: 4px; }
+.card { background: var(--glass); border: 1px solid var(--glassBorder); border-radius: 18px; padding: 16px 18px; box-shadow: inset 0 1px 0 var(--hl); }
+.cards6 { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.stat { background: var(--glass); border: 1px solid var(--glassBorder); border-radius: 14px; padding: 12px 14px; }
+.stat .k { font-size: 10.5px; font-weight: 600; color: var(--sub); }
+.stat .v { font-family: ui-monospace, monospace; font-size: 21px; font-weight: 700; }
+.stat .v.acc { color: var(--acc); }
+.stat .n { font-size: 10px; color: var(--mut); margin-top: 2px; }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(480px, 100%), 1fr)); gap: 12px; }
+.chart-card h2, .card h2 { font-size: 13px; font-weight: 700; margin-bottom: 6px; }
+.chart { width: 100%; height: 230px; }
+table { width: 100%; border-collapse: collapse; font-size: 12px; }
+th { text-align: left; font-size: 11px; color: var(--mut); font-weight: 700; padding: 8px 10px; border-bottom: 1px solid var(--dim); letter-spacing: .4px; }
+td { padding: 8px 10px; border-bottom: 1px solid var(--line); color: var(--sub2); }
+td.num, th.num { text-align: right; font-family: ui-monospace, monospace; }
+details { border: 1px solid var(--glassBorder); border-radius: 14px; background: var(--glass2); }
+details > summary { cursor: pointer; padding: 12px 18px; font-size: 13px; font-weight: 700; color: var(--sub2); list-style: none; }
+details > summary::before { content: '▸ '; color: var(--acc); }
+details[open] > summary::before { content: '▾ '; }
+details > .inner { padding: 0 18px 14px; overflow-x: auto; }
+.footer { font-size: 11.5px; color: var(--mut); line-height: 1.8; }
+.scroll-x { overflow-x: auto; }
+.theme-toggle {
+  position: fixed; top: 16px; right: 16px; z-index: 99;
+  font: inherit; font-size: 12px; font-weight: 600; padding: 8px 14px;
+  border-radius: 10px; border: 1px solid var(--glassBorder2);
+  background: var(--glass); color: var(--sub2); cursor: pointer;
+  box-shadow: 0 4px 14px -6px rgba(0,0,0,.3);
+}
+.theme-toggle:hover { filter: brightness(1.08); }
+@media print { body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } .chart { break-inside: avoid; } .theme-toggle { display: none; } }
+</style>
+</head>
+<body>
+<div class="wrap" id="app"><noscript>本报告需要启用 JavaScript 才能显示图表。</noscript></div>
+<script>{{ echarts_js | safe }}</script>
+<script>{{ charts_js | safe }}</script>
+<script>window.__SB_DATA = {{ data_json | safe }};</script>
+<script>
+'use strict';
+(function () {
+  var D = window.__SB_DATA, run = D.run, cfg = D.config;
+  var app = document.getElementById('app');
+  function el(tag, cls, html) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (html != null) e.innerHTML = html;
+    return e;
+  }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+    });
+  }
+  function fmtK(v) {
+    if (v == null) return '—';
+    return v >= 1e6 ? (v / 1e6).toFixed(1) + 'M' : v >= 1e3 ? (v / 1e3).toFixed(1) + 'K' : '' + v;
+  }
+  function ms(v) { return v == null ? '—' : Math.round(v) + 'ms'; }
+  function pct(v) { return v == null ? '—' : (v * 100).toFixed(1) + '%'; }
+
+  // ---- 主题切换：CSS 变量随 data-theme 生效，图表 dispose 后按新主题重建 ----
+  function themeObj() {
+    return { dark: document.documentElement.getAttribute('data-theme') !== 'light' };
+  }
+  var toggle = el('button', 'theme-toggle');
+  function syncToggleLabel() {
+    toggle.textContent = themeObj().dark ? '☀ 浅色模式' : '☾ 深色模式';
+  }
+  toggle.onclick = function () {
+    var next = themeObj().dark ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    try { localStorage.setItem('sb-report-theme', next); } catch (e) { /* noop */ }
+    syncToggleLabel();
+    renderCharts();
+  };
+  syncToggleLabel();
+  document.body.appendChild(toggle);
+
+  // ---- 头部 ----
+  var head = el('div');
+  head.appendChild(el('div', 'eyebrow', 'STREAMBENCH REPORT · ' + esc(D.generatedAt)));
+  var statusLabel = run.status === 'completed' ? '完成' : (run.status === 'aborted' ? '中止' : run.status);
+  head.appendChild(el('h1', null, esc(run.channelTag) + '<span class="badge ' + esc(run.status) + '">' + esc(statusLabel) + '</span>'));
+  var stopNote = run.stopReason ? ' · 停止原因: ' + esc(run.stopReason) : '';
+  head.appendChild(el('div', 'subline',
+    esc(run.note || '—') + ' · <span class="mono">' + esc(run.model) + ' · ' + esc(run.protocol) +
+    ' · 并发 ' + esc(cfg.concurrency) + ' · 流式 ' + esc(cfg.streamPct) + '% · ' + esc(D.baseUrlDisplay) + '</span>' + stopNote));
+  app.appendChild(head);
+
+  // ---- 汇总卡 ----
+  var achieve = (run.actualRpm != null && run.expectedRpm) ? ' · 达成 ' + Math.round(run.actualRpm / run.expectedRpm * 100) + '%' : '';
+  var expected = run.expectedRpm ? '目标 ' + run.expectedRpm + achieve : '未限速';
+  var cards = el('div', 'cards6');
+  [
+    ['成功率', pct(run.successRate), true, run.successCount + ' / ' + run.totalRequests],
+    ['TTFT P50', ms(run.ttftP50), false, '流式首 token'],
+    ['TTFT P99', ms(run.ttftP99), false, '长尾'],
+    ['实际 RPM', run.actualRpm == null ? '—' : Math.round(run.actualRpm), false, expected],
+    ['总请求数', run.totalRequests, false, '预热剔除 ' + D.warmupExcluded],
+    ['总 tokens', fmtK(run.totalTokens), false, 'in ' + fmtK(run.promptTokens) + ' / out ' + fmtK(run.completionTokens)]
+  ].forEach(function (c) {
+    var s = el('div', 'stat');
+    s.appendChild(el('div', 'k', esc(c[0])));
+    s.appendChild(el('div', 'v' + (c[2] ? ' acc' : ''), esc(c[1])));
+    s.appendChild(el('div', 'n', esc(c[3])));
+    cards.appendChild(s);
+  });
+  app.appendChild(cards);
+
+  // ---- 参数快照 ----
+  var snap = el('details');
+  snap.appendChild(el('summary', null, '完整参数快照'));
+  var inner = el('div', 'inner');
+  var pairs = [
+    ['协议', cfg.protocol], ['模型', cfg.model], ['baseUrl', D.baseUrlDisplay],
+    ['压测模式', cfg.mode], ['总请求数', cfg.totalRequests], ['持续时长(s)', cfg.durationSecs],
+    ['最大并发', cfg.concurrency], ['期望 RPM', cfg.rpmTarget || '未限速'], ['流式占比', cfg.streamPct + '%'],
+    ['max_tokens', cfg.maxTokens], ['temperature', cfg.temperature], ['top_p', cfg.topP],
+    ['预热请求', cfg.warmupRequests], ['抖动(ms)', cfg.jitterMs],
+    ['重试', cfg.retry && cfg.retry.enabled ? '重试×' + cfg.retry.maxRetries : '不重试'],
+    ['熔断', cfg.breaker && cfg.breaker.enabled ? '连续' + cfg.breaker.consecutiveFails + '次 / 失败率' + cfg.breaker.failRatePct + '%' : '关闭'],
+    ['token 上限', cfg.tokenCap], ['花费上限', cfg.costCap],
+    ['超时', cfg.timeoutSecs + 's / 首包 ' + cfg.firstTokenTimeoutSecs + 's'],
+    ['代理', cfg.proxy || '无'], ['HTTP 版本', cfg.httpVersion], ['连接复用', cfg.connectionReuse ? '是' : '否'],
+    ['开始时间', run.startedAt], ['结束时间', run.finishedAt], ['工具版本', D.toolVersion]
+  ];
+  var t = el('table');
+  var tb = el('tbody');
+  pairs.forEach(function (kv) {
+    var tr = el('tr');
+    tr.appendChild(el('td', null, esc(kv[0])));
+    var td = el('td', 'mono', esc(kv[1] == null ? '—' : kv[1]));
+    tr.appendChild(td);
+    tb.appendChild(tr);
+  });
+  t.appendChild(tb);
+  inner.appendChild(t);
+  snap.appendChild(inner);
+  app.appendChild(snap);
+
+  // ---- 图表：注册 builder，主题切换时 dispose 重建 ----
+  var chartRegistry = [];
+  function chartCard(title, builder) {
+    if (!builder(D, themeObj())) return null; // 无数据的图表（如 streamVs）直接不出卡
+    var c = el('div', 'card chart-card');
+    c.appendChild(el('h2', null, esc(title)));
+    var box = el('div', 'chart');
+    c.appendChild(box);
+    chartRegistry.push({ box: box, builder: builder, inst: null });
+    return c;
+  }
+  function renderCharts() {
+    var th = themeObj();
+    chartRegistry.forEach(function (c) {
+      if (c.inst) { c.inst.dispose(); c.inst = null; }
+      var opt = c.builder(D, th);
+      if (!opt) return;
+      c.inst = echarts.init(c.box);
+      c.inst.setOption(opt);
+    });
+  }
+  var grid = el('div', 'grid2');
+  [
+    ['① TTFT 分布直方图', SBCharts.buildTtftHistOption],
+    ['② TTFT / E2E 随时间散点（长尾观察）', SBCharts.buildScatterOption],
+    ['③ 实际 RPM & RPS 曲线', SBCharts.buildRateOption],
+    ['④ 在途并发数', SBCharts.buildInflightOption],
+    ['⑤ 成功 / 失败堆叠', SBCharts.buildOutcomeOption],
+    ['⑤b 错误类别构成', SBCharts.buildErrorPieOption],
+    ['⑥ token 吞吐（tokens/s）', SBCharts.buildTokensOption],
+    ['⑦ 流式 vs 非流式（log 轴）', SBCharts.buildStreamVsOption]
+  ].forEach(function (item) {
+    var c = chartCard(item[0], item[1]);
+    if (c) grid.appendChild(c);
+  });
+  app.appendChild(grid);
+  requestAnimationFrame(renderCharts);
+  window.addEventListener('resize', function () {
+    chartRegistry.forEach(function (c) { if (c.inst) c.inst.resize(); });
+  });
+
+  // ---- ⑧ 分位数表 ----
+  var pcard = el('div', 'card');
+  pcard.appendChild(el('h2', null, '⑧ 延迟分位数表'));
+  var names = { ttft: 'TTFT（流式）', ttftNonStream: 'TTFT（非流式首字节）', e2e: 'E2E 延迟', tpot: 'TPOT', conn: '建连耗时' };
+  var pt = el('table');
+  pt.appendChild(el('thead', null,
+    '<tr><th>指标</th><th class="num">min</th><th class="num">avg</th><th class="num">P50</th><th class="num">P90</th><th class="num">P95</th><th class="num">P99</th><th class="num">max</th></tr>'));
+  var ptb = el('tbody');
+  (D.percentiles || []).forEach(function (r) {
+    var cells = [r.min, r.avg, r.p50, r.p90, r.p95, r.p99, r.max].map(function (v) {
+      return '<td class="num">' + (v == null ? '—' : Math.round(v)) + '</td>';
+    }).join('');
+    ptb.appendChild(el('tr', null, '<td>' + esc(names[r.metric] || r.metric) + '</td>' + cells));
+  });
+  pt.appendChild(ptb);
+  var pwrap = el('div', 'scroll-x');
+  pwrap.appendChild(pt);
+  pcard.appendChild(pwrap);
+  app.appendChild(pcard);
+
+  // ---- 失败明细 ----
+  if ((D.failures || []).length) {
+    var fdet = el('details');
+    fdet.appendChild(el('summary', null, '失败请求明细（前 ' + D.failures.length + ' 条）'));
+    var finner = el('div', 'inner');
+    var ft = el('table');
+    ft.appendChild(el('thead', null, '<tr><th>#</th><th>时刻</th><th>类别</th><th>状态码</th><th>摘要（脱敏）</th></tr>'));
+    var ftb = el('tbody');
+    D.failures.forEach(function (f) {
+      ftb.appendChild(el('tr', null,
+        '<td class="num">' + (f.seq + 1) + '</td>' +
+        '<td class="num">' + (f.atMs == null ? '—' : (f.atMs / 1000).toFixed(1) + 's') + '</td>' +
+        '<td>' + esc(f.errorClass) + '</td>' +
+        '<td class="num">' + (f.httpCode == null ? '—' : f.httpCode) + '</td>' +
+        '<td style="max-width:520px;word-break:break-all">' + esc(f.snippet || '') + '</td>'));
+    });
+    ft.appendChild(ftb);
+    finner.appendChild(ft);
+    fdet.appendChild(finner);
+    app.appendChild(fdet);
+  }
+
+  // ---- 页脚 ----
+  var srcPct = run.usageSourceRatio == null ? '—' : Math.round(run.usageSourceRatio * 100);
+  app.appendChild(el('div', 'footer',
+    'token 来源：API 返回 ' + srcPct + '% · 本地估算 ' + (srcPct === '—' ? '—' : 100 - srcPct) + '%（tiktoken 近似）<br>' +
+    'baseUrl 默认脱敏 · API Key 永不出现在报告中 · StreamBench v' + esc(D.toolVersion) + ' · 本报告为自包含单文件，可直接转发，无需联网'));
+})();
+</script>
+</body>
+</html>

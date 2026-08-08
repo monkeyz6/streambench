@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ title }}</title>
+<script>
+/* 主题先于样式生效，防止刷新闪色；首次打开（无历史偏好）默认浅色 */
+(function () {
+  var t = 'light';
+  try { t = localStorage.getItem('sb-report-theme') || 'light'; } catch (e) { /* noop */ }
+  document.documentElement.setAttribute('data-theme', t);
+})();
+</script>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html[data-theme="dark"] {
+  --bg: #0b0b13; --glass: #14141f; --glass2: #191927; --inputBg: #191926;
+  --glassBorder: rgba(255,255,255,.07); --glassBorder2: rgba(255,255,255,.1);
+  --hl: rgba(255,255,255,.05); --ink: #f2f3f8; --sub: #9fa3b8; --sub2: #c6cad9;
+  --mut: #63687f; --acc: #ff8a3d; --accT: 255,138,61; --dim: rgba(255,255,255,.07);
+  --line: rgba(255,255,255,.05); --warn: #e8b345; --warn2: #d9a83c; --bad: #f0566a;
+}
+html[data-theme="light"] {
+  --bg: #f3f3f6; --glass: #ffffff; --glass2: #f7f7fa; --inputBg: #f7f7fa;
+  --glassBorder: rgba(22,24,44,.08); --glassBorder2: rgba(22,24,44,.1);
+  --hl: rgba(255,255,255,.9); --ink: #1a1c2e; --sub: #5c6076; --sub2: #3c405a;
+  --mut: #9094ab; --acc: #cf5b10; --accT: 240,117,36; --dim: rgba(22,24,44,.06);
+  --line: rgba(22,24,44,.05); --warn: #96660f; --warn2: #a8791b; --bad: #d3453a;
+}
+body {
+  background: var(--bg); color: var(--ink);
+  font-family: 'Space Grotesk', -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  padding: 28px clamp(12px, 4vw, 40px) 40px;
+  transition: background .2s ease, color .2s ease;
+}
+.mono { font-family: ui-monospace, 'JetBrains Mono', Menlo, monospace; }
+.wrap { max-width: 1180px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+.eyebrow { font-family: ui-monospace, monospace; font-size: 10.5px; letter-spacing: 3px; color: var(--acc); }
+h1 { font-size: 26px; font-weight: 700; letter-spacing: -.4px; }
+.card { background: var(--glass); border: 1px solid var(--glassBorder); border-radius: 18px; padding: 16px 18px; box-shadow: inset 0 1px 0 var(--hl); }
+.card h2 { font-size: 13px; font-weight: 700; margin-bottom: 8px; }
+.warnbar { background: rgba(255,179,64,.14); border: 1px solid rgba(255,179,64,.35); border-radius: 12px; padding: 10px 16px; font-size: 12.5px; font-weight: 600; color: var(--warn); }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(480px, 100%), 1fr)); gap: 12px; }
+.chart { width: 100%; height: 240px; }
+table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+th { text-align: left; font-size: 11px; color: var(--mut); font-weight: 700; padding: 9px 10px; border-bottom: 1px solid var(--dim); }
+td { padding: 9px 10px; border-bottom: 1px solid var(--line); color: var(--sub2); }
+td.num { font-family: ui-monospace, monospace; }
+td.best { color: var(--acc); font-weight: 700; }
+td.worst { color: var(--bad); }
+td.diff-hl { color: var(--warn2); font-weight: 700; background: rgba(255,179,64,.12); border-radius: 8px; }
+.summary { background: rgba(var(--accT),.1); border: 1px solid rgba(var(--accT),.25); border-radius: 14px; padding: 14px 18px; }
+.summary .lab { font-size: 11px; font-weight: 700; letter-spacing: 2px; color: var(--acc); font-family: ui-monospace, monospace; }
+.summary .txt { font-size: 13px; line-height: 1.6; font-weight: 500; margin-top: 5px; }
+.footer { font-size: 11.5px; color: var(--mut); line-height: 1.8; }
+.scroll-x { overflow-x: auto; }
+.reldiff { font-size: 9.5px; opacity: .85; margin-left: 6px; }
+.theme-toggle {
+  position: fixed; top: 16px; right: 16px; z-index: 99;
+  font: inherit; font-size: 12px; font-weight: 600; padding: 8px 14px;
+  border-radius: 10px; border: 1px solid var(--glassBorder2);
+  background: var(--glass); color: var(--sub2); cursor: pointer;
+  box-shadow: 0 4px 14px -6px rgba(0,0,0,.3);
+}
+.theme-toggle:hover { filter: brightness(1.08); }
+@media print { body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } .chart { break-inside: avoid; } .theme-toggle { display: none; } }
+</style>
+</head>
+<body>
+<div class="wrap" id="app"><noscript>本报告需要启用 JavaScript 才能显示图表。</noscript></div>
+<script>{{ echarts_js | safe }}</script>
+<script>{{ charts_js | safe }}</script>
+<script>window.__SB_DATA = {{ data_json | safe }};</script>
+<script>
+'use strict';
+(function () {
+  var D = window.__SB_DATA;
+  var app = document.getElementById('app');
+  function el(tag, cls, html) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (html != null) e.innerHTML = html;
+    return e;
+  }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+    });
+  }
+  function fmtV(row, v) {
+    if (v == null) return '—';
+    var n = Math.abs(v) >= 100 ? Math.round(v) : Math.round(v * 10) / 10;
+    if (row.name === '总 tokens') n = v >= 1e6 ? (v / 1e6).toFixed(1) + 'M' : v >= 1e3 ? (v / 1e3).toFixed(1) + 'K' : Math.round(v);
+    return n + (row.unit ? ' ' + row.unit : '');
+  }
+
+  // ---- 主题切换（CSS 变量自动生效；调色板相关的表头色点与图表随重建刷新） ----
+  function themeObj() {
+    return { dark: document.documentElement.getAttribute('data-theme') !== 'light' };
+  }
+  var toggle = el('button', 'theme-toggle');
+  function syncToggleLabel() {
+    toggle.textContent = themeObj().dark ? '☀ 浅色模式' : '☾ 深色模式';
+  }
+  toggle.onclick = function () {
+    var next = themeObj().dark ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    try { localStorage.setItem('sb-report-theme', next); } catch (e) { /* noop */ }
+    syncToggleLabel();
+    repaintPalette();
+    renderCharts();
+  };
+  syncToggleLabel();
+  document.body.appendChild(toggle);
+
+  // ---- 头部 ----
+  var head = el('div');
+  head.appendChild(el('div', 'eyebrow', 'STREAMBENCH COMPARE · ' + esc(D.generatedAt)));
+  head.appendChild(el('h1', null, esc(D.displayTags.join(' vs '))));
+  app.appendChild(head);
+
+  // ---- 非同参告警 ----
+  if (D.hasParamDiff) {
+    app.appendChild(el('div', 'warnbar', '⚠ 非同参对比：以下高亮参数在各次测试间不一致，结论仅供参考'));
+  }
+
+  // ---- 参数差异表 ----
+  var pcard = el('div', 'card');
+  pcard.appendChild(el('h2', null, '参数差异'));
+  var pt = el('table');
+  pt.appendChild(el('thead', null, '<tr><th>参数</th>' + D.displayTags.map(function (t) { return '<th>' + esc(t) + '</th>'; }).join('') + '</tr>'));
+  var ptb = el('tbody');
+  (D.paramDiff || []).forEach(function (r) {
+    var tds = r.values.map(function (v) {
+      return '<td class="mono' + (r.differs ? ' diff-hl' : '') + '">' + esc(v) + '</td>';
+    }).join('');
+    ptb.appendChild(el('tr', null, '<td>' + esc(r.name) + '</td>' + tds));
+  });
+  pt.appendChild(ptb);
+  var pw = el('div', 'scroll-x'); pw.appendChild(pt); pcard.appendChild(pw);
+  app.appendChild(pcard);
+
+  // ---- 核心指标对比表（最优绿 / 最差红 / 相对差；色点随主题重涂） ----
+  var mcard = el('div', 'card');
+  mcard.appendChild(el('h2', null, '核心指标对比'));
+  var mt = el('table');
+  var thTags = D.displayTags.map(function (t, i) {
+    return '<th><span class="pal-dot" data-pal="' + i + '" style="display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px"></span>' + esc(t) + '</th>';
+  }).join('');
+  mt.appendChild(el('thead', null, '<tr><th>指标</th>' + thTags + '</tr>'));
+  var mtb = el('tbody');
+  (D.metricsTable || []).forEach(function (row) {
+    var vals = row.values;
+    var bi = -1, wi = -1;
+    if (row.better) {
+      var idxs = [];
+      vals.forEach(function (v, i) { if (v != null) idxs.push(i); });
+      if (idxs.length > 1) {
+        bi = idxs[0]; wi = idxs[0];
+        idxs.forEach(function (i) {
+          if (row.better === 'max') {
+            if (vals[i] > vals[bi]) bi = i;
+            if (vals[i] < vals[wi]) wi = i;
+          } else {
+            if (vals[i] < vals[bi]) bi = i;
+            if (vals[i] > vals[wi]) wi = i;
+          }
+        });
+        if (vals[bi] === vals[wi]) { bi = -1; wi = -1; }
+      }
+    }
+    var tds = vals.map(function (v, i) {
+      var cls = 'num' + (i === bi ? ' best' : i === wi ? ' worst' : '');
+      var rel = '';
+      if (i === wi && bi >= 0 && vals[bi]) {
+        var r = Math.round(Math.abs(v - vals[bi]) / Math.abs(vals[bi]) * 100);
+        if (r > 0) rel = '<span class="reldiff">' + (row.better === 'min' ? '+' : '−') + r + '%</span>';
+      }
+      return '<td class="' + cls + '">' + fmtV(row, v) + rel + '</td>';
+    }).join('');
+    mtb.appendChild(el('tr', null, '<td>' + esc(row.name) + '</td>' + tds));
+  });
+  mt.appendChild(mtb);
+  var mw = el('div', 'scroll-x'); mw.appendChild(mt); mcard.appendChild(mw);
+  app.appendChild(mcard);
+
+  // 表头色点用 cmpPalette 颜色（与图表一致），主题切换时重涂
+  function repaintPalette() {
+    var pal = SBCharts.cmpPalette(themeObj());
+    var dots = document.querySelectorAll('.pal-dot');
+    for (var i = 0; i < dots.length; i++) {
+      dots[i].style.background = pal[Number(dots[i].getAttribute('data-pal')) % pal.length];
+    }
+  }
+  repaintPalette();
+
+  // ---- 图表：注册 builder，主题切换时 dispose 重建 ----
+  var chartRegistry = [];
+  function chartCard(title, builder) {
+    if (!builder(D, themeObj())) return null;
+    var c = el('div', 'card');
+    c.appendChild(el('h2', null, esc(title)));
+    var box = el('div', 'chart');
+    c.appendChild(box);
+    chartRegistry.push({ box: box, builder: builder, inst: null });
+    return c;
+  }
+  function renderCharts() {
+    var th = themeObj();
+    chartRegistry.forEach(function (c) {
+      if (c.inst) { c.inst.dispose(); c.inst = null; }
+      var opt = c.builder(D, th);
+      if (!opt) return;
+      c.inst = echarts.init(c.box);
+      c.inst.setOption(opt);
+    });
+  }
+  var grid = el('div', 'grid2');
+  [
+    ['TTFT 分布叠加曲线', SBCharts.buildCmpTtftOverlayOption],
+    ['延迟分位数分组对比（TTFT）', SBCharts.buildCmpPercentileOption],
+    ['成功率 × 实际 RPM', SBCharts.buildCmpRateOption],
+    ['错误类别构成对比', SBCharts.buildCmpErrorOption],
+    ['token 生成速率对比', SBCharts.buildCmpTokenRateOption],
+    ['同渠道纵向趋势', SBCharts.buildCmpTrendOption]
+  ].forEach(function (item) {
+    var c = chartCard(item[0], item[1]);
+    if (c) grid.appendChild(c);
+  });
+  app.appendChild(grid);
+  requestAnimationFrame(renderCharts);
+  window.addEventListener('resize', function () {
+    chartRegistry.forEach(function (c) { if (c.inst) c.inst.resize(); });
+  });
+
+  // ---- 自动结论 ----
+  if (D.autoSummary) {
+    var s = el('div', 'summary');
+    s.appendChild(el('div', 'lab', 'AUTO SUMMARY'));
+    s.appendChild(el('div', 'txt', esc(D.autoSummary)));
+    app.appendChild(s);
+  }
+
+  app.appendChild(el('div', 'footer',
+    '绿色 = 该行最优 · 红色 = 该行最差 · 黄色 = 参数不一致<br>' +
+    'API Key 与完整 baseUrl 不出现在本报告 · StreamBench v' + esc(D.toolVersion) + ' · 自包含单文件，可直接转发'));
+})();
+</script>
+</body>
+</html>

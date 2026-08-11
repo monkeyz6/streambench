@@ -11,6 +11,7 @@ use crate::models::*;
 
 /// request_records 的一行（组装用轻量结构）
 struct Rec {
+    id: i64,
     seq: i64,
     is_stream: bool,
     is_warmup: bool,
@@ -20,6 +21,8 @@ struct Rec {
     e2e_ms: Option<f64>,
     tpot_ms: Option<f64>,
     tps: Option<f64>,
+    prompt_tokens: Option<i64>,
+    completion_tokens: Option<i64>,
     ok: bool,
     http_code: Option<i64>,
     error_class: Option<String>,
@@ -28,8 +31,8 @@ struct Rec {
 
 async fn fetch_records(db: &Db, run_id: i64) -> AppResult<Vec<Rec>> {
     let rows = sqlx::query(
-        "SELECT seq, is_stream, is_warmup, t_start_ms, conn_ms, ttft_ms, e2e_ms, tpot_ms,
-                output_tokens_per_sec, status, http_code, error_class, error_snippet
+        "SELECT id, seq, is_stream, is_warmup, t_start_ms, conn_ms, ttft_ms, e2e_ms, tpot_ms,
+                output_tokens_per_sec, prompt_tokens, completion_tokens, status, http_code, error_class, error_snippet
          FROM request_records WHERE run_id = ? ORDER BY seq",
     )
     .bind(run_id)
@@ -38,6 +41,7 @@ async fn fetch_records(db: &Db, run_id: i64) -> AppResult<Vec<Rec>> {
     rows.iter()
         .map(|r| {
             Ok(Rec {
+                id: r.try_get("id")?,
                 seq: r.try_get("seq")?,
                 is_stream: r.try_get::<i64, _>("is_stream")? != 0,
                 is_warmup: r.try_get::<i64, _>("is_warmup")? != 0,
@@ -47,6 +51,8 @@ async fn fetch_records(db: &Db, run_id: i64) -> AppResult<Vec<Rec>> {
                 e2e_ms: r.try_get("e2e_ms")?,
                 tpot_ms: r.try_get("tpot_ms")?,
                 tps: r.try_get("output_tokens_per_sec")?,
+                prompt_tokens: r.try_get("prompt_tokens")?,
+                completion_tokens: r.try_get("completion_tokens")?,
                 ok: r.try_get::<String, _>("status")? == "ok",
                 http_code: r.try_get("http_code")?,
                 error_class: r.try_get("error_class")?,
@@ -54,6 +60,39 @@ async fn fetch_records(db: &Db, run_id: i64) -> AppResult<Vec<Rec>> {
             })
         })
         .collect()
+}
+
+fn apply_overrides(recs: &mut [Rec], overrides: &std::collections::HashMap<i64, crate::correction::CorrectionOverride>) {
+    for rec in recs {
+        let Some(o) = overrides.get(&rec.id) else { continue; };
+        if o.ttft_not_applicable { rec.ttft_ms = None; } else if let Some(v) = o.ttft_ms { rec.ttft_ms = Some(v); }
+        if let Some(v) = o.e2e_ms { rec.e2e_ms = Some(v); }
+        if let Some(v) = o.prompt_tokens { rec.prompt_tokens = Some(v); }
+        if let Some(v) = o.completion_tokens { rec.completion_tokens = Some(v); }
+        if let Some(status) = &o.status { rec.ok = status == "ok"; }
+        if let Some(error) = &o.error_class { rec.error_class = Some(error.clone()); }
+        // 服务端修正已经改变延迟或 token 时，不能继续展示本地派生值。
+        let changed = o.e2e_ms.is_some() || o.ttft_ms.is_some() || o.ttft_not_applicable || o.completion_tokens.is_some();
+        if changed {
+            rec.tpot_ms = if rec.is_stream {
+                match (rec.ttft_ms, rec.e2e_ms, rec.completion_tokens) {
+                    (Some(first), Some(end), Some(tokens)) if tokens >= 2 && end > first => Some((end - first) / (tokens - 1) as f64),
+                    _ => None,
+                }
+            } else { None };
+            rec.tps = if rec.is_stream {
+                match (rec.ttft_ms, rec.e2e_ms, rec.completion_tokens) {
+                    (Some(first), Some(end), Some(tokens)) if tokens > 0 && end > first => Some(tokens as f64 / ((end - first) / 1000.0)),
+                    _ => None,
+                }
+            } else {
+                match (rec.e2e_ms, rec.completion_tokens) {
+                    (Some(end), Some(tokens)) if end > 0.0 && tokens > 0 => Some(tokens as f64 / (end / 1000.0)),
+                    _ => None,
+                }
+            };
+        }
+    }
 }
 
 fn percentile(sorted: &[f64], q: f64) -> Option<f64> {
@@ -129,6 +168,7 @@ pub async fn build_report_data(db: &Db, run_id: i64, show_full_url: bool) -> App
         .await?
         .ok_or_else(|| AppError::msg("测试记录不存在"))?;
     let mut run = row_to_summary(&row)?;
+    crate::correction::overlay_active_summary(db, &mut run).await?;
     let config_json: String = row.try_get("config_json")?;
     let mut config: TestConfig = serde_json::from_str(&config_json)?;
     // 默认脱敏必须覆盖 JSON 数据块本身：run/config 会整体内嵌进报告 HTML，
@@ -138,7 +178,9 @@ pub async fn build_report_data(db: &Db, run_id: i64, show_full_url: bool) -> App
         config.base_url = mask_base_url(&config.base_url);
     }
 
-    let recs = fetch_records(db, run_id).await?;
+    let (correction, overrides) = crate::correction::active_overrides(db, run_id).await?;
+    let mut recs = fetch_records(db, run_id).await?;
+    apply_overrides(&mut recs, &overrides);
     let np: Vec<&Rec> = recs.iter().filter(|r| !r.is_warmup).collect();
     let warmup_excluded = recs.len() as i64 - np.len() as i64;
 
@@ -210,6 +252,20 @@ pub async fn build_report_data(db: &Db, run_id: i64, show_full_url: bool) -> App
         tokens_series.push(TimeCount { t_s, v: tokens as f64 });
     }
 
+    // 成功/失败和 token 是服务端可校正指标；其时间仍以本地投放相对时刻为轴。
+    if correction.is_some() {
+        let mut buckets: BTreeMap<i64, (i64, i64, i64)> = BTreeMap::new();
+        for r in recs.iter().filter(|r| !r.is_warmup) {
+            let Some(start) = r.t_start_ms else { continue; };
+            let end = start + r.e2e_ms.unwrap_or(0.0);
+            let entry = buckets.entry((end / 1000.0).floor() as i64).or_default();
+            if r.ok { entry.0 += 1; } else { entry.1 += 1; }
+            entry.2 += r.completion_tokens.unwrap_or(0);
+        }
+        outcome_series = buckets.iter().map(|(second, (ok, fail, _))| OutcomeSample { t_s: *second as f64, ok: *ok, fail: *fail }).collect();
+        tokens_series = buckets.iter().map(|(second, (_, _, tokens))| TimeCount { t_s: *second as f64, v: *tokens as f64 }).collect();
+    }
+
     // --- 错误构成 ---
     let breakdown: std::collections::HashMap<String, i64> =
         serde_json::from_str(&run.error_breakdown).unwrap_or_default();
@@ -230,24 +286,16 @@ pub async fn build_report_data(db: &Db, run_id: i64, show_full_url: bool) -> App
             let tps: Vec<f64> = rs.iter().filter_map(|r| r.tps).collect();
             (ttft, e2e, okn, tot, tps)
         };
-        let (s_ttft, s_e2e, s_ok, s_tot, s_tps) = part(true);
-        let (n_ttft, n_e2e, n_ok, n_tot, n_tps) = part(false);
+        let (_s_ttft, s_e2e, s_ok, s_tot, s_tps) = part(true);
+        let (_n_ttft, n_e2e, n_ok, n_tot, n_tps) = part(false);
         let sorted = |mut v: Vec<f64>| {
             v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
             v
         };
         let avg = |v: &[f64]| (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64);
-        let s_ttft = sorted(s_ttft);
-        let n_ttft = sorted(n_ttft);
         let s_e2e = sorted(s_e2e);
         let n_e2e = sorted(n_e2e);
         Some(vec![
-            StreamVsRow { metric: "TTFT 均值 (ms)".into(), stream: avg(&s_ttft), non_stream: avg(&n_ttft) },
-            StreamVsRow {
-                metric: "TTFT P99 (ms)".into(),
-                stream: percentile(&s_ttft, 0.99),
-                non_stream: percentile(&n_ttft, 0.99),
-            },
             StreamVsRow {
                 metric: "E2E P99 (ms)".into(),
                 stream: percentile(&s_e2e, 0.99),
@@ -267,10 +315,6 @@ pub async fn build_report_data(db: &Db, run_id: i64, show_full_url: bool) -> App
     // --- 分位数表（从明细现算） ---
     let percentiles = vec![
         pct_row("ttft", np.iter().filter(|r| r.is_stream && r.ok).filter_map(|r| r.ttft_ms).collect()),
-        pct_row(
-            "ttftNonStream",
-            np.iter().filter(|r| !r.is_stream && r.ok).filter_map(|r| r.ttft_ms).collect(),
-        ),
         pct_row("e2e", np.iter().filter(|r| r.ok).filter_map(|r| r.e2e_ms).collect()),
         pct_row("tpot", np.iter().filter_map(|r| r.tpot_ms).collect()),
         pct_row("conn", np.iter().filter_map(|r| r.conn_ms).collect()),
@@ -307,6 +351,7 @@ pub async fn build_report_data(db: &Db, run_id: i64, show_full_url: bool) -> App
         stream_vs,
         percentiles,
         failures,
+        correction,
         warmup_excluded,
         tool_version: crate::TOOL_VERSION.to_string(),
         generated_at: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
@@ -319,6 +364,15 @@ pub async fn build_report_data(db: &Db, run_id: i64, show_full_url: bool) -> App
 
 fn fmt_opt<T: std::fmt::Display>(v: &Option<T>) -> String {
     v.as_ref().map(|x| x.to_string()).unwrap_or_else(|| "—".into())
+}
+
+/// 报告显示统一按上海时区；数据库内仍保存 RFC3339 UTC 原值。
+fn shanghai_label(value: Option<&str>, format: &str) -> String {
+    let offset = chrono::FixedOffset::east_opt(8 * 3600).expect("UTC+08:00 is valid");
+    value
+        .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
+        .map(|dt| dt.with_timezone(&offset).format(format).to_string())
+        .unwrap_or_default()
 }
 
 fn prompt_source_label(p: &PromptSource) -> String {
@@ -360,6 +414,7 @@ pub async fn build_compare_data(db: &Db, run_ids: &[i64]) -> AppResult<CompareDa
         let config_json: String = row.try_get("config_json")?;
         let mut config: TestConfig = serde_json::from_str(&config_json)?;
         let mut run = row_to_summary(&row)?;
+        crate::correction::overlay_active_summary(db, &mut run).await?;
         // 对比报告无"完整显示"选项，内嵌数据一律脱敏 baseUrl
         config.base_url = mask_base_url(&config.base_url);
         run.base_url = mask_base_url(&run.base_url);
@@ -458,7 +513,9 @@ pub async fn build_compare_data(db: &Db, run_ids: &[i64]) -> AppResult<CompareDa
     // --- TTFT 分布叠加（共用 20 桶） ---
     let mut all_ttfts: Vec<Vec<f64>> = Vec::new();
     for id in run_ids {
-        let recs = fetch_records(db, *id).await?;
+        let (_, overrides) = crate::correction::active_overrides(db, *id).await?;
+        let mut recs = fetch_records(db, *id).await?;
+        apply_overrides(&mut recs, &overrides);
         all_ttfts.push(
             recs.iter()
                 .filter(|r| !r.is_warmup && r.is_stream && r.ok)
@@ -580,9 +637,9 @@ pub async fn build_compare_data(db: &Db, run_ids: &[i64]) -> AppResult<CompareDa
                 .map(|r| {
                     r.started_at
                         .as_deref()
-                        .and_then(|s| s.get(5..16))
-                        .unwrap_or("?")
-                        .replace('T', " ")
+                        .map(|s| shanghai_label(Some(s), "%m-%d %H:%M"))
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "?".into())
                 })
                 .collect(),
             success_rate: ordered.iter().map(|r| pct100(r.success_rate)).collect(),
@@ -710,7 +767,9 @@ mod tests {
         assert_eq!(d.scatter.len(), 10);
         assert_eq!(d.rate_series.len(), 2);
         assert!(d.stream_vs.is_some(), "50% 流式占比应有对比");
-        assert_eq!(d.percentiles.len(), 5);
+        assert_eq!(d.percentiles.len(), 4);
+        assert!(d.percentiles.iter().all(|row| row.metric != "ttftNonStream"));
+        assert!(d.stream_vs.as_ref().unwrap().iter().all(|row| !row.metric.starts_with("TTFT")));
         assert_eq!(d.failures.len(), 1);
         // 脱敏：展示字段与内嵌数据（run/config 会整体进报告 HTML）都不得含完整域名
         assert!(d.base_url_display.contains("••"));

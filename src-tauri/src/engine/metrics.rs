@@ -517,7 +517,7 @@ async fn flush_batch(db: &Db, run_id: i64, batch: &mut Vec<Box<RequestOutcome>>)
         return;
     }
     let mut qb = sqlx::QueryBuilder::new(
-        "INSERT INTO request_records (run_id, seq, is_stream, is_warmup, is_retry, t_start_ms, conn_ms, first_byte_ms, ttft_ms, e2e_ms, tpot_ms, output_tokens_per_sec, prompt_tokens, completion_tokens, usage_from_api, status, http_code, error_class, error_snippet, request_url, request_body) ",
+        "INSERT INTO request_records (run_id, seq, is_stream, is_warmup, is_retry, t_start_ms, conn_ms, first_byte_ms, ttft_ms, e2e_ms, tpot_ms, output_tokens_per_sec, prompt_tokens, completion_tokens, usage_from_api, status, http_code, error_class, error_snippet, request_url, request_body, response_headers, request_id, upstream_request_id) ",
     );
     let items: Vec<_> = std::mem::take(batch);
     qb.push_values(items.iter(), |mut b, o| {
@@ -541,7 +541,10 @@ async fn flush_batch(db: &Db, run_id: i64, batch: &mut Vec<Box<RequestOutcome>>)
             .push_bind(o.error_class.map(|c| c.as_str()))
             .push_bind(o.error_snippet.clone())
             .push_bind(o.request_url.clone())
-            .push_bind(o.request_body.clone());
+            .push_bind(o.request_body.clone())
+            .push_bind(o.response_headers.clone())
+            .push_bind(o.request_id.clone())
+            .push_bind(o.upstream_request_id.clone());
     });
     if let Err(e) = qb.build().execute(&db.pool).await {
         tracing::error!(run_id, "request_records batch insert failed: {e}");
@@ -670,6 +673,9 @@ mod tests {
             chunks: vec![],
             request_url: Some("https://api.openai.com/v1/chat/completions".into()),
             request_body: Some(r#"{"model":"gpt-4o-mini"}"#.into()),
+            response_headers: None,
+            request_id: None,
+            upstream_request_id: None,
         };
         let l = log_line(&o);
         assert!(l.text.contains("#12"), "{}", l.text);

@@ -3,6 +3,13 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与
 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.0.1] - 2026-08-11
+
+### 新增
+
+- 支持导入 JSON、CSV、XLSX 服务端请求日志，以请求 ID 或高置信时间匹配修正报告指标
+- 请求记录新增安全响应头与服务端请求 ID 采集；报告、历史、对比、HTML 与 CSV 支持修正审计
+
 ## [1.0.0] - 2026-08-08
 
 首个开源版本。
@@ -26,3 +33,4 @@
 - 历史管理：筛选、克隆复跑、修正标签（带审计标记）、CSV / JSONL 导出
 
 [1.0.0]: https://github.com/monkeyz6/streambench/releases/tag/v1.0.0
+[1.0.1]: https://github.com/monkeyz6/streambench/releases/tag/v1.0.1

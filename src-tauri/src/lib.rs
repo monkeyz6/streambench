@@ -1,4 +1,5 @@
 mod commands;
+mod correction;
 mod db;
 mod engine;
 mod error;
@@ -49,6 +50,12 @@ pub fn run() {
             commands::list_runs,
             commands::get_run,
             commands::get_request_logs,
+            commands::preview_data_correction,
+            commands::preview_pasted_data_correction,
+            commands::apply_data_correction,
+            commands::apply_pasted_data_correction,
+            commands::list_data_corrections,
+            commands::set_active_data_correction,
             commands::delete_run,
             commands::delete_runs,
             commands::update_run_tag,

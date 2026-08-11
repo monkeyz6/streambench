@@ -248,6 +248,7 @@ export default function History() {
                 </span>
                 <span style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
                   <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.channelTag}</span>
+                  {r.activeCorrection && <span title={`服务端修正：${r.activeCorrection.sourceName}`} style={{ fontSize: 9.5, fontWeight: 700, color: "var(--acc)", background: "rgba(var(--accT),.12)", padding: "2px 5px", borderRadius: 5, flex: "none" }}>已修正</span>}
                   <span
                     onClick={() => setEditRun(r)}
                     title="修正标签 / 备注"
@@ -292,7 +293,7 @@ export default function History() {
                       克隆
                     </button>
                     <button onClick={() => openLogs(r.id)} style={{ font: "inherit", fontSize: 11.5, fontWeight: 600, padding: "0 10px", border: "none", borderLeft: "1px solid var(--fieldBorder)", background: "transparent", color: "var(--sub2)", whiteSpace: "nowrap" }}>
-                      日志
+                      请求记录
                     </button>
                     <button onClick={() => void doCsv(r)} style={{ font: "inherit", fontSize: 11.5, fontWeight: 600, padding: "0 10px", border: "none", borderLeft: "1px solid var(--fieldBorder)", background: "transparent", color: "var(--sub2)", whiteSpace: "nowrap" }}>
                       CSV

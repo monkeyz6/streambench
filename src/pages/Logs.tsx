@@ -1,4 +1,4 @@
-// 日志页（新增菜单）：查看逐请求的实际 URL / body。
+// 请求记录页：查看逐请求的实际 URL / body / 响应头。
 // 成功响应内容按设计不落库；失败请求另外展示错误响应文本（error_snippet）。
 import { useEffect, useMemo, useState } from "react";
 import { Dropdown, GhostButton, GlassCard, PageHeader, mono } from "../components/ui";
@@ -22,6 +22,8 @@ function prettyBody(body: string | null): string {
     return body;
   }
 }
+
+const prettyHeaders = prettyBody;
 
 export default function Logs() {
   const { logsRunId, toast, go } = useAppStore();
@@ -100,8 +102,8 @@ export default function Logs() {
     <div style={{ padding: "28px 34px 24px", display: "flex", flexDirection: "column", gap: 16, minHeight: "100%" }}>
       <PageHeader
         eyebrow="REQUEST LOGS"
-        title="日志"
-        sub={<span style={{ fontSize: 12, color: "var(--sub)" }}>查看每个请求实际发出的 URL 与 body；成功响应内容不落库，失败请求另存错误响应</span>}
+        title="请求记录"
+        sub={<span style={{ fontSize: 12, color: "var(--sub)" }}>查看请求 URL、body、响应头与服务端请求 ID；成功响应内容不落库</span>}
         actions={
           <>
             <div style={{ width: 260 }}>
@@ -221,6 +223,24 @@ export default function Logs() {
                         {r.requestUrl ?? "—"}
                       </div>
                     </div>
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                      <InfoBlock label="服务端 request_id" value={r.requestId} />
+                      <InfoBlock label="upstream_request_id" value={r.upstreamRequestId} />
+                    </div>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                      <span style={{ fontSize: 10.5, fontWeight: 700, color: "var(--mut)" }}>响应头（已脱敏）</span>
+                      <pre style={{ margin: 0, fontFamily: mono, fontSize: 11.5, color: "var(--ink)", background: "var(--inputBg)", border: "1px solid var(--glassBorder2)", borderRadius: 8, padding: "8px 10px", maxHeight: 220, overflow: "auto", whiteSpace: "pre-wrap", wordBreak: "break-all", userSelect: "text" }}>
+                        {prettyHeaders(r.responseHeaders) || "—"}
+                      </pre>
+                    </div>
+                    {r.correction && (
+                      <div style={{ fontSize: 11.5, color: "var(--sub)", background: "rgba(var(--accT),.10)", borderRadius: 8, padding: "8px 10px" }}>
+                        已按服务端日志修正 · {r.correction.matchMethod} · 置信度 {(r.correction.confidence * 100).toFixed(0)}%<br />
+                        TTFT {r.correction.originalTtftMs != null ? `${Math.round(r.correction.originalTtftMs)}ms` : "—"} → {r.correction.ttftNotApplicable ? "不适用（非流式）" : r.correction.effectiveTtftMs != null ? `${Math.round(r.correction.effectiveTtftMs)}ms` : "—"} ·
+                        E2E {r.correction.originalE2eMs != null ? `${Math.round(r.correction.originalE2eMs)}ms` : "—"} → {r.correction.effectiveE2eMs != null ? `${Math.round(r.correction.effectiveE2eMs)}ms` : "—"} ·
+                        tokens {r.correction.originalPromptTokens ?? "—"}/{r.correction.originalCompletionTokens ?? "—"} → {r.correction.effectivePromptTokens ?? "—"}/{r.correction.effectiveCompletionTokens ?? "—"}
+                      </div>
+                    )}
                     <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                       <span style={{ fontSize: 10.5, fontWeight: 700, color: "var(--mut)" }}>请求 body</span>
                       <pre
@@ -287,7 +307,7 @@ export default function Logs() {
       </div>
 
       <span style={{ fontSize: 11.5, color: "var(--mut)", textAlign: "center" }}>
-        成功响应内容按设计不落库（避免存储膨胀与内容泄露）；失败请求的响应/错误文本已截断脱敏保存
+        成功响应内容按设计不落库；响应头已过滤 Cookie、鉴权信息并脱敏保存，失败响应文本同样截断脱敏
       </span>
 
       {runs.length === 0 && (
@@ -297,4 +317,11 @@ export default function Logs() {
       )}
     </div>
   );
+}
+
+function InfoBlock(props: { label: string; value: string | null }) {
+  return <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+    <span style={{ fontSize: 10.5, fontWeight: 700, color: "var(--mut)" }}>{props.label}</span>
+    <div style={{ fontFamily: mono, fontSize: 11, color: "var(--sub2)", background: "var(--inputBg)", border: "1px solid var(--glassBorder2)", borderRadius: 8, padding: "8px 10px", wordBreak: "break-all", userSelect: "text" }}>{props.value || "—"}</div>
+  </div>;
 }

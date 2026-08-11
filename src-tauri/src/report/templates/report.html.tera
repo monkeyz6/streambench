@@ -13,7 +13,7 @@
 })();
 </script>
 <style>
-/* StreamBench 自包含报告 —— 与应用同款玻璃拟态，深/浅双主题（token 移植自 theme.css） */
+/* 自包含报告：深/浅双主题 */
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html[data-theme="dark"] {
   --bg: #0b0b13; --glass: #14141f; --glass2: #191927; --inputBg: #191926;
@@ -98,11 +98,11 @@ details > .inner { padding: 0 18px 14px; overflow-x: auto; }
     });
   }
   function fmtK(v) {
-    if (v == null) return '—';
+    if (v == null) return '';
     return v >= 1e6 ? (v / 1e6).toFixed(1) + 'M' : v >= 1e3 ? (v / 1e3).toFixed(1) + 'K' : '' + v;
   }
-  function ms(v) { return v == null ? '—' : Math.round(v) + 'ms'; }
-  function pct(v) { return v == null ? '—' : (v * 100).toFixed(1) + '%'; }
+  function ms(v) { return v == null ? '' : Math.round(v) + 'ms'; }
+  function pct(v) { return v == null ? '' : (v * 100).toFixed(1) + '%'; }
 
   // ---- 主题切换：CSS 变量随 data-theme 生效，图表 dispose 后按新主题重建 ----
   function themeObj() {
@@ -124,27 +124,26 @@ details > .inner { padding: 0 18px 14px; overflow-x: auto; }
 
   // ---- 头部 ----
   var head = el('div');
-  head.appendChild(el('div', 'eyebrow', 'STREAMBENCH REPORT · ' + esc(D.generatedAt)));
+  head.appendChild(el('div', 'eyebrow', '压测报告'));
   var statusLabel = run.status === 'completed' ? '完成' : (run.status === 'aborted' ? '中止' : run.status);
   head.appendChild(el('h1', null, esc(run.channelTag) + '<span class="badge ' + esc(run.status) + '">' + esc(statusLabel) + '</span>'));
   var stopNote = run.stopReason ? ' · 停止原因: ' + esc(run.stopReason) : '';
-  head.appendChild(el('div', 'subline',
-    esc(run.note || '—') + ' · <span class="mono">' + esc(run.model) + ' · ' + esc(run.protocol) +
-    ' · 并发 ' + esc(cfg.concurrency) + ' · 流式 ' + esc(cfg.streamPct) + '% · ' + esc(D.baseUrlDisplay) + '</span>' + stopNote));
+  var subline = '<span class="mono">' + esc(run.model) + ' · ' + esc(run.protocol) +
+    ' · 并发 ' + esc(cfg.concurrency) + ' · 流式 ' + esc(cfg.streamPct) + '%</span>' + stopNote;
+  if (run.note) subline = esc(run.note) + ' · ' + subline;
+  head.appendChild(el('div', 'subline', subline));
   app.appendChild(head);
 
   // ---- 汇总卡 ----
-  var achieve = (run.actualRpm != null && run.expectedRpm) ? ' · 达成 ' + Math.round(run.actualRpm / run.expectedRpm * 100) + '%' : '';
-  var expected = run.expectedRpm ? '目标 ' + run.expectedRpm + achieve : '未限速';
   var cards = el('div', 'cards6');
   [
     ['成功率', pct(run.successRate), true, run.successCount + ' / ' + run.totalRequests],
     ['TTFT P50', ms(run.ttftP50), false, '流式首 token'],
     ['TTFT P99', ms(run.ttftP99), false, '长尾'],
-    ['实际 RPM', run.actualRpm == null ? '—' : Math.round(run.actualRpm), false, expected],
-    ['总请求数', run.totalRequests, false, '预热剔除 ' + D.warmupExcluded],
+    ['实际 RPM', run.actualRpm == null ? '' : Math.round(run.actualRpm), false, ''],
+    ['总请求数', run.totalRequests, false, ''],
     ['总 tokens', fmtK(run.totalTokens), false, 'in ' + fmtK(run.promptTokens) + ' / out ' + fmtK(run.completionTokens)]
-  ].forEach(function (c) {
+  ].filter(function (c) { return c[1] !== ''; }).forEach(function (c) {
     var s = el('div', 'stat');
     s.appendChild(el('div', 'k', esc(c[0])));
     s.appendChild(el('div', 'v' + (c[2] ? ' acc' : ''), esc(c[1])));
@@ -158,24 +157,22 @@ details > .inner { padding: 0 18px 14px; overflow-x: auto; }
   snap.appendChild(el('summary', null, '完整参数快照'));
   var inner = el('div', 'inner');
   var pairs = [
-    ['协议', cfg.protocol], ['模型', cfg.model], ['baseUrl', D.baseUrlDisplay],
+    ['协议', cfg.protocol], ['模型', cfg.model],
     ['压测模式', cfg.mode], ['总请求数', cfg.totalRequests], ['持续时长(s)', cfg.durationSecs],
-    ['最大并发', cfg.concurrency], ['期望 RPM', cfg.rpmTarget || '未限速'], ['流式占比', cfg.streamPct + '%'],
+    ['最大并发', cfg.concurrency], ['流式占比', cfg.streamPct + '%'],
     ['max_tokens', cfg.maxTokens], ['temperature', cfg.temperature], ['top_p', cfg.topP],
-    ['预热请求', cfg.warmupRequests], ['抖动(ms)', cfg.jitterMs],
-    ['重试', cfg.retry && cfg.retry.enabled ? '重试×' + cfg.retry.maxRetries : '不重试'],
-    ['熔断', cfg.breaker && cfg.breaker.enabled ? '连续' + cfg.breaker.consecutiveFails + '次 / 失败率' + cfg.breaker.failRatePct + '%' : '关闭'],
+    ['抖动(ms)', cfg.jitterMs], ['重试', cfg.retryLabel],
     ['token 上限', cfg.tokenCap], ['花费上限', cfg.costCap],
     ['超时', cfg.timeoutSecs + 's / 首包 ' + cfg.firstTokenTimeoutSecs + 's'],
     ['代理', cfg.proxy || '无'], ['HTTP 版本', cfg.httpVersion], ['连接复用', cfg.connectionReuse ? '是' : '否'],
-    ['开始时间', run.startedAt], ['结束时间', run.finishedAt], ['工具版本', D.toolVersion]
+    ['开始时间', run.startedAt], ['结束时间', run.finishedAt]
   ];
   var t = el('table');
   var tb = el('tbody');
-  pairs.forEach(function (kv) {
+  pairs.filter(function (kv) { return kv[1] != null && kv[1] !== ''; }).forEach(function (kv) {
     var tr = el('tr');
     tr.appendChild(el('td', null, esc(kv[0])));
-    var td = el('td', 'mono', esc(kv[1] == null ? '—' : kv[1]));
+    var td = el('td', 'mono', esc(kv[1]));
     tr.appendChild(td);
     tb.appendChild(tr);
   });
@@ -228,15 +225,15 @@ details > .inner { padding: 0 18px 14px; overflow-x: auto; }
   // ---- ⑧ 分位数表 ----
   var pcard = el('div', 'card');
   pcard.appendChild(el('h2', null, '⑧ 延迟分位数表'));
-  var names = { ttft: 'TTFT（流式）', ttftNonStream: 'TTFT（非流式首字节）', e2e: 'E2E 延迟', tpot: 'TPOT', conn: '建连耗时' };
+  var names = { ttft: 'TTFT（流式）', e2e: 'E2E 延迟', tpot: 'TPOT', conn: '建连耗时' };
   var pt = el('table');
   pt.appendChild(el('thead', null,
     '<tr><th>指标</th><th class="num">min</th><th class="num">avg</th><th class="num">P50</th><th class="num">P90</th><th class="num">P95</th><th class="num">P99</th><th class="num">max</th></tr>'));
   var ptb = el('tbody');
   (D.percentiles || []).forEach(function (r) {
-    var cells = [r.min, r.avg, r.p50, r.p90, r.p95, r.p99, r.max].map(function (v) {
-      return '<td class="num">' + (v == null ? '—' : Math.round(v)) + '</td>';
-    }).join('');
+    var values = [r.min, r.avg, r.p50, r.p90, r.p95, r.p99, r.max];
+    if (!values.some(function (v) { return v != null; })) return;
+    var cells = values.map(function (v) { return '<td class="num">' + (v == null ? '' : Math.round(v)) + '</td>'; }).join('');
     ptb.appendChild(el('tr', null, '<td>' + esc(names[r.metric] || r.metric) + '</td>' + cells));
   });
   pt.appendChild(ptb);
@@ -251,15 +248,18 @@ details > .inner { padding: 0 18px 14px; overflow-x: auto; }
     fdet.appendChild(el('summary', null, '失败请求明细（前 ' + D.failures.length + ' 条）'));
     var finner = el('div', 'inner');
     var ft = el('table');
-    ft.appendChild(el('thead', null, '<tr><th>#</th><th>时刻</th><th>类别</th><th>状态码</th><th>摘要（脱敏）</th></tr>'));
+    var hasAt = D.failures.every(function (f) { return f.atMs != null; });
+    var hasCode = D.failures.every(function (f) { return f.httpCode != null; });
+    var hasSnippet = D.failures.every(function (f) { return f.snippet; });
+    ft.appendChild(el('thead', null, '<tr><th>#</th>' + (hasAt ? '<th>时刻</th>' : '') + '<th>类别</th>' + (hasCode ? '<th>状态码</th>' : '') + (hasSnippet ? '<th>摘要（脱敏）</th>' : '') + '</tr>'));
     var ftb = el('tbody');
     D.failures.forEach(function (f) {
       ftb.appendChild(el('tr', null,
         '<td class="num">' + (f.seq + 1) + '</td>' +
-        '<td class="num">' + (f.atMs == null ? '—' : (f.atMs / 1000).toFixed(1) + 's') + '</td>' +
+        (hasAt ? '<td class="num">' + (f.atMs == null ? '' : (f.atMs / 1000).toFixed(1) + 's') + '</td>' : '') +
         '<td>' + esc(f.errorClass) + '</td>' +
-        '<td class="num">' + (f.httpCode == null ? '—' : f.httpCode) + '</td>' +
-        '<td style="max-width:520px;word-break:break-all">' + esc(f.snippet || '') + '</td>'));
+        (hasCode ? '<td class="num">' + (f.httpCode == null ? '' : f.httpCode) + '</td>' : '') +
+        (hasSnippet ? '<td style="max-width:520px;word-break:break-all">' + esc(f.snippet || '') + '</td>' : '')));
     });
     ft.appendChild(ftb);
     finner.appendChild(ft);
@@ -267,11 +267,6 @@ details > .inner { padding: 0 18px 14px; overflow-x: auto; }
     app.appendChild(fdet);
   }
 
-  // ---- 页脚 ----
-  var srcPct = run.usageSourceRatio == null ? '—' : Math.round(run.usageSourceRatio * 100);
-  app.appendChild(el('div', 'footer',
-    'token 来源：API 返回 ' + srcPct + '% · 本地估算 ' + (srcPct === '—' ? '—' : 100 - srcPct) + '%（tiktoken 近似）<br>' +
-    'baseUrl 默认脱敏 · API Key 永不出现在报告中 · StreamBench v' + esc(D.toolVersion) + ' · 本报告为自包含单文件，可直接转发，无需联网'));
 })();
 </script>
 </body>

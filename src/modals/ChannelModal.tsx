@@ -22,6 +22,8 @@ function emptyPreset(): ChannelPreset {
     apiKey: "",
     defaultModel: PROTO_DEFAULTS.openai.model,
     customHeaders: [],
+    requestIdResponseHeader: "x-oneapi-request-id",
+    upstreamRequestIdResponseHeader: null,
     endpointOverride: null,
     priceInput: null,
     priceOutput: null,
@@ -75,6 +77,8 @@ export default function ChannelModal(props: {
         name: p.name.trim(),
         baseUrl: p.baseUrl.trim(),
         customHeaders: p.customHeaders.filter(([k]) => k.trim().length > 0),
+        requestIdResponseHeader: p.requestIdResponseHeader.trim() || "x-oneapi-request-id",
+        upstreamRequestIdResponseHeader: p.upstreamRequestIdResponseHeader?.trim() || null,
         endpointOverride: p.endpointOverride?.trim() ? p.endpointOverride.trim() : null,
       });
       toast(`渠道「${p.name.trim()}」已${editing ? "更新" : "添加"}`);
@@ -212,6 +216,14 @@ export default function ChannelModal(props: {
               style={monoFieldStyle}
             />
           </Field>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+            <Field label="响应 request ID Header">
+              <input value={p.requestIdResponseHeader} onChange={(e) => set({ requestIdResponseHeader: e.target.value })} placeholder="x-oneapi-request-id" style={monoFieldStyle} />
+            </Field>
+            <Field label="上游 ID Header（选填）">
+              <input value={p.upstreamRequestIdResponseHeader ?? ""} onChange={(e) => set({ upstreamRequestIdResponseHeader: e.target.value || null })} placeholder="x-upstream-request-id" style={monoFieldStyle} />
+            </Field>
+          </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
             <span style={{ fontSize: 12, color: "var(--sub2)", fontWeight: 700 }}>自定义 Headers（可覆盖默认头）</span>
             {p.customHeaders.map(([k, v], i) => (

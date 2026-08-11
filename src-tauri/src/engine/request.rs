@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+use reqwest::header::HeaderMap;
+
 use eventsource_stream::Eventsource;
 use futures_util::StreamExt;
 use tokio::time::Instant;
@@ -52,10 +54,16 @@ pub struct RequestOutcome {
     pub request_url: Option<String>,
     /// 实际发出的请求 body（JSON 文本，截断），供日志页排查
     pub request_body: Option<String>,
+    /// 过滤、脱敏、限长后的响应头 JSON（成功与失败响应均记录）。
+    pub response_headers: Option<String>,
+    /// 按渠道配置从响应头提取的服务端请求 ID。
+    pub request_id: Option<String>,
+    pub upstream_request_id: Option<String>,
 }
 
 /// 日志页请求体展示上限：兼顾排查可用性与大批量压测时的存储体积
 const LOG_BODY_MAX_CHARS: usize = 4000;
+const LOG_HEADERS_MAX_CHARS: usize = 16 * 1024;
 
 impl RequestOutcome {
     /// TPOT =（末 token − 首 token）÷（输出 token − 1），PRD §13
@@ -139,6 +147,9 @@ pub async fn execute_one(
         chunks: Vec::new(),
         request_url: logged_url,
         request_body: logged_body,
+        response_headers: None,
+        request_id: None,
+        upstream_request_id: None,
     };
     let total_deadline = started + Duration::from_secs(cfg.timeout_secs.max(1));
 
@@ -169,6 +180,10 @@ pub async fn execute_one(
     };
 
     out.first_byte_ms = Some(dur_ms(started, Instant::now()));
+    let (headers, request_id, upstream_request_id) = capture_response_headers(resp.headers(), cfg);
+    out.response_headers = headers;
+    out.request_id = request_id;
+    out.upstream_request_id = upstream_request_id;
     let status = resp.status();
     out.http_code = Some(status.as_u16());
 
@@ -442,6 +457,69 @@ fn sanitize(text: &str, cfg: &TestConfig) -> String {
     redact_secret(text, &cfg.api_key)
 }
 
+/// 响应头对大小写不敏感；不保存 Cookie/鉴权类字段，防止调试信息变成凭据泄漏面。
+fn capture_response_headers(
+    headers: &HeaderMap,
+    cfg: &TestConfig,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let request_key = cfg.request_id_response_header.trim().to_ascii_lowercase();
+    let upstream_key = cfg
+        .upstream_request_id_response_header
+        .as_deref()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|v| !v.is_empty());
+    let mut request_id = None;
+    let mut upstream_request_id = None;
+    let mut entries = Vec::new();
+    for name in headers.keys() {
+        let key = name.as_str().to_ascii_lowercase();
+        if sensitive_response_header(&key) {
+            continue;
+        }
+        let values: Vec<String> = headers
+            .get_all(name)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .map(|v| sanitize(v, cfg))
+            .collect();
+        if values.is_empty() {
+            continue;
+        }
+        let value = values.join(", ");
+        if key == request_key {
+            request_id = Some(value.clone());
+        }
+        if upstream_key.as_deref() == Some(key.as_str()) {
+            upstream_request_id = Some(value.clone());
+        }
+        entries.push((key, value));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut saved = serde_json::Map::new();
+    for (key, value) in entries {
+        saved.insert(key.clone(), serde_json::Value::String(value));
+        // 只保存完整 JSON；不能把字符串在 16 KiB 边界截断成无效 JSON。
+        if serde_json::Value::Object(saved.clone()).to_string().len() > LOG_HEADERS_MAX_CHARS {
+            saved.remove(&key);
+            continue;
+        }
+    }
+    let json = (!saved.is_empty()).then(|| serde_json::Value::Object(saved).to_string());
+    (json, request_id, upstream_request_id)
+}
+
+fn sensitive_response_header(key: &str) -> bool {
+    matches!(key, "set-cookie" | "cookie" | "authorization" | "proxy-authorization" | "x-api-key" | "api-key" | "apikey")
+        || key.contains("cookie")
+        || key.contains("authorization")
+        || key.contains("api-key")
+        || key.contains("api_key")
+        || key.contains("secret")
+        || key.contains("credential")
+        || key.ends_with("-token")
+        || key.starts_with("token-")
+}
+
 fn set_err(
     out: &mut RequestOutcome,
     class: ErrorClass,
@@ -494,6 +572,9 @@ mod tests {
             chunks: vec![],
             request_url: Some("https://api.openai.com/v1/chat/completions".into()),
             request_body: Some(r#"{"model":"gpt-4o-mini"}"#.into()),
+            response_headers: None,
+            request_id: None,
+            upstream_request_id: None,
         }
     }
 
@@ -514,6 +595,43 @@ mod tests {
         let mut o = outcome();
         o.is_stream = false;
         assert!(o.tpot_ms().is_none());
+    }
+
+    #[test]
+    fn response_headers_are_safe_and_request_ids_are_extracted() {
+        use reqwest::header::{HeaderMap, HeaderValue};
+
+        let mut headers = HeaderMap::new();
+        headers.insert("x-oneapi-request-id", HeaderValue::from_static("req-123"));
+        headers.insert("x-upstream-id", HeaderValue::from_static("up-456"));
+        headers.insert("set-cookie", HeaderValue::from_static("session=private"));
+        headers.insert("authorization", HeaderValue::from_static("Bearer private"));
+        headers.insert("x-api-key", HeaderValue::from_static("private"));
+        let mut cfg = crate::engine::client::tests_cfg();
+        cfg.upstream_request_id_response_header = Some("x-upstream-id".into());
+
+        let (saved, request_id, upstream_id) = capture_response_headers(&headers, &cfg);
+        assert_eq!(request_id.as_deref(), Some("req-123"));
+        assert_eq!(upstream_id.as_deref(), Some("up-456"));
+        let saved = saved.expect("安全响应头应被保存");
+        assert!(serde_json::from_str::<serde_json::Value>(&saved).is_ok());
+        assert!(saved.contains("req-123"));
+        assert!(!saved.contains("private"));
+    }
+
+    #[test]
+    fn response_header_limit_keeps_json_valid() {
+        use reqwest::header::{HeaderMap, HeaderValue};
+
+        let mut headers = HeaderMap::new();
+        let large = "x".repeat(LOG_HEADERS_MAX_CHARS + 100);
+        headers.insert("x-debug", HeaderValue::from_str(&large).unwrap());
+        headers.insert("x-oneapi-request-id", HeaderValue::from_static("req-123"));
+        let (saved, request_id, _) = capture_response_headers(&headers, &crate::engine::client::tests_cfg());
+        assert_eq!(request_id.as_deref(), Some("req-123"));
+        let saved = saved.expect("至少应保存一个完整响应头");
+        assert!(saved.len() <= LOG_HEADERS_MAX_CHARS);
+        assert!(serde_json::from_str::<serde_json::Value>(&saved).is_ok());
     }
 
     #[test]

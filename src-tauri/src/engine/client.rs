@@ -82,6 +82,8 @@ pub(crate) fn tests_cfg() -> TestConfig {
         api_key: "sk-test".into(),
         model: "m".into(),
         custom_headers: vec![],
+        request_id_response_header: "x-oneapi-request-id".into(),
+        upstream_request_id_response_header: None,
         endpoint_override: None,
         price_input: None,
         price_output: None,

@@ -1,4 +1,4 @@
-/* StreamBench 图表配置 —— 前端页面与导出 HTML 报告共用同一份。
+/* 图表配置 —— 前端页面与导出 HTML 报告共用同一份。
    约束：无 import/export 的经典脚本（会被 Rust 模板 include_str! 内联为 <script>），
    结尾挂载 globalThis.SBCharts。函数签名见 src/charts/index.ts（SBChartsApi）。
    配色/字体基因来自原型 runtime.js 的 initCharts/initCmpCharts。 */
@@ -63,7 +63,7 @@
   }
 
   function fmt1(v) {
-    return v == null ? '—' : Math.round(v * 10) / 10;
+    return v == null ? '' : Math.round(v * 10) / 10;
   }
 
   // ---------------- 单报告 ----------------
@@ -128,7 +128,7 @@
     };
   }
 
-  // ③ 实际 RPM & RPS 曲线（叠期望 RPM 参考线）
+  // ③ 实际 RPM & RPS 曲线
   function buildRateOption(report, theme) {
     var p = palette(theme);
     var t = (report.rateSeries || []).map(function (s) { return Math.round(s.tS) + 's'; });
@@ -161,15 +161,6 @@
         },
       ],
     };
-    var expected = report.run && report.run.expectedRpm;
-    if (expected) {
-      opt.series[0].markLine = {
-        symbol: 'none',
-        lineStyle: { color: p.gC, type: 'dashed' },
-        label: { color: p.gC, fontFamily: MONO, fontSize: 10, formatter: '期望 ' + expected },
-        data: [{ yAxis: expected }],
-      };
-    }
     return opt;
   }
 

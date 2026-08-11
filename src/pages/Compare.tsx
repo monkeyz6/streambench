@@ -133,6 +133,7 @@ export default function Compare() {
             <span key={i} style={{ display: "flex", alignItems: "center", gap: 6, padding: "4px 0", minWidth: 0 }}>
               <span style={{ width: 8, height: 8, borderRadius: "50%", background: pal[i], flex: "none" }} />
               <b style={{ fontSize: 13.5, color: "var(--ink)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t}</b>
+              {data.runs[i].activeCorrection && <span style={{ flex: "none", fontSize: 9.5, fontWeight: 700, color: "var(--acc)", background: "rgba(var(--accT),.12)", padding: "2px 5px", borderRadius: 5 }}>已修正</span>}
             </span>
           ))}
         </div>
@@ -217,7 +218,7 @@ export default function Compare() {
         </div>
       )}
 
-      <span style={{ fontSize: 11.5, color: "var(--mut)" }}>绿色 = 该行最优 · 红色 = 该行最差 · 黄色 = 参数不一致</span>
+      <span style={{ fontSize: 11.5, color: "var(--mut)" }}>绿色 = 该行最优 · 红色 = 该行最差 · 黄色 = 参数不一致{data.runs.some((r) => r.activeCorrection) ? " · 标有“已修正”的服务端指标已使用生效批次，本地 RPM/RPS 保持本地口径" : ""}</span>
     </div>
   );
 }

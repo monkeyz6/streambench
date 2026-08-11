@@ -40,6 +40,11 @@ fn row_to_preset(row: &sqlx::sqlite::SqliteRow) -> AppResult<ChannelPreset> {
         api_key: row.try_get("api_key")?,
         default_model: row.try_get("default_model")?,
         custom_headers: serde_json::from_str(&headers_json).unwrap_or_default(),
+        request_id_response_header: row
+            .try_get::<Option<String>, _>("request_id_response_header")?
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| "x-oneapi-request-id".into()),
+        upstream_request_id_response_header: row.try_get("upstream_request_id_response_header")?,
         endpoint_override: row.try_get("endpoint_override")?,
         price_input: row.try_get("price_input")?,
         price_output: row.try_get("price_output")?,
@@ -86,7 +91,7 @@ pub async fn save_preset(state: State<'_, AppState>, preset: ChannelPreset) -> A
         Some(id) => {
             sqlx::query(
                 r#"UPDATE channel_presets SET name=?, protocol=?, base_url=?, api_key=?,
-                   default_model=?, custom_headers=?, endpoint_override=?, price_input=?,
+                   default_model=?, custom_headers=?, request_id_response_header=?, upstream_request_id_response_header=?, endpoint_override=?, price_input=?,
                    price_output=?, note=?, updated_at=? WHERE id=?"#,
             )
             .bind(preset.name.trim())
@@ -95,6 +100,8 @@ pub async fn save_preset(state: State<'_, AppState>, preset: ChannelPreset) -> A
             .bind(&preset.api_key)
             .bind(&preset.default_model)
             .bind(&headers_json)
+            .bind(preset.request_id_response_header.trim())
+            .bind(&preset.upstream_request_id_response_header)
             .bind(&preset.endpoint_override)
             .bind(preset.price_input)
             .bind(preset.price_output)
@@ -109,8 +116,8 @@ pub async fn save_preset(state: State<'_, AppState>, preset: ChannelPreset) -> A
             let res = sqlx::query(
                 r#"INSERT INTO channel_presets
                    (name, protocol, base_url, api_key, default_model, custom_headers,
-                    endpoint_override, price_input, price_output, note, created_at, updated_at)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"#,
+                    request_id_response_header, upstream_request_id_response_header, endpoint_override, price_input, price_output, note, created_at, updated_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)"#,
             )
             .bind(preset.name.trim())
             .bind(preset.protocol.as_str())
@@ -118,6 +125,8 @@ pub async fn save_preset(state: State<'_, AppState>, preset: ChannelPreset) -> A
             .bind(&preset.api_key)
             .bind(&preset.default_model)
             .bind(&headers_json)
+            .bind(preset.request_id_response_header.trim())
+            .bind(&preset.upstream_request_id_response_header)
             .bind(&preset.endpoint_override)
             .bind(preset.price_input)
             .bind(preset.price_output)
@@ -288,6 +297,7 @@ pub(crate) fn row_to_summary(row: &sqlx::sqlite::SqliteRow) -> AppResult<RunSumm
         usage_source_ratio: row.try_get("usage_source_ratio")?,
         error_breakdown: row.try_get("error_breakdown")?,
         cost_estimate: row.try_get("cost_estimate")?,
+        active_correction: None,
     })
 }
 
@@ -340,7 +350,11 @@ pub async fn list_runs(state: State<'_, AppState>, filter: RunFilter) -> AppResu
     qb.push(" ORDER BY started_at DESC");
 
     let rows = qb.build().fetch_all(&state.db.pool).await?;
-    rows.iter().map(row_to_summary).collect()
+    let mut summaries = rows.iter().map(row_to_summary).collect::<AppResult<Vec<_>>>()?;
+    for summary in &mut summaries {
+        crate::correction::overlay_active_summary(&state.db, summary).await?;
+    }
+    Ok(summaries)
 }
 
 #[tauri::command]
@@ -350,13 +364,30 @@ pub async fn get_run(state: State<'_, AppState>, id: i64) -> AppResult<RunDetail
         .fetch_optional(&state.db.pool)
         .await?
         .ok_or_else(|| AppError::msg("测试记录不存在"))?;
-    let summary = row_to_summary(&row)?;
+    let mut summary = row_to_summary(&row)?;
+    crate::correction::overlay_active_summary(&state.db, &mut summary).await?;
     let config_json: String = row.try_get("config_json")?;
     let config: TestConfig = serde_json::from_str(&config_json)?;
     Ok(RunDetail { summary, config })
 }
 
 fn row_to_log(row: &sqlx::sqlite::SqliteRow) -> AppResult<RequestLogRow> {
+    let correction_batch_id = row.try_get::<Option<i64>, _>("correction_batch_id").unwrap_or(None);
+    let correction = correction_batch_id.map(|batch_id| RequestCorrectionInfo {
+        batch_id,
+        match_method: row.try_get::<String, _>("match_method").unwrap_or_else(|_| "unknown".into()),
+        confidence: row.try_get::<f64, _>("confidence").unwrap_or(0.0),
+        original_ttft_ms: row.try_get::<Option<f64>, _>("original_ttft_ms").unwrap_or(None),
+        effective_status: row.try_get::<String, _>("status").unwrap_or_else(|_| "unknown".into()),
+        effective_ttft_ms: row.try_get::<Option<f64>, _>("effective_ttft_ms").unwrap_or(None),
+        ttft_not_applicable: row.try_get::<i64, _>("ttft_not_applicable").unwrap_or(0) != 0,
+        original_e2e_ms: row.try_get::<Option<f64>, _>("original_e2e_ms").unwrap_or(None),
+        effective_e2e_ms: row.try_get::<Option<f64>, _>("effective_e2e_ms").unwrap_or(None),
+        original_prompt_tokens: row.try_get::<Option<i64>, _>("original_prompt_tokens").unwrap_or(None),
+        effective_prompt_tokens: row.try_get::<Option<i64>, _>("effective_prompt_tokens").unwrap_or(None),
+        original_completion_tokens: row.try_get::<Option<i64>, _>("original_completion_tokens").unwrap_or(None),
+        effective_completion_tokens: row.try_get::<Option<i64>, _>("effective_completion_tokens").unwrap_or(None),
+    });
     Ok(RequestLogRow {
         seq: row.try_get("seq")?,
         is_stream: row.try_get::<i64, _>("is_stream")? != 0,
@@ -368,10 +399,14 @@ fn row_to_log(row: &sqlx::sqlite::SqliteRow) -> AppResult<RequestLogRow> {
         request_url: row.try_get("request_url")?,
         request_body: row.try_get("request_body")?,
         error_snippet: row.try_get("error_snippet")?,
+        response_headers: row.try_get::<Option<String>, _>("response_headers").unwrap_or(None),
+        request_id: row.try_get::<Option<String>, _>("request_id").unwrap_or(None),
+        upstream_request_id: row.try_get::<Option<String>, _>("upstream_request_id").unwrap_or(None),
+        correction,
     })
 }
 
-/// 日志页（新增菜单）：分页查询某次测试的逐请求 URL/body。
+/// 请求记录页：分页查询某次测试的逐请求 URL/body/响应头。
 /// 成功响应内容按设计不落库；only_failed=true 时仅返回失败请求。
 #[tauri::command]
 pub async fn get_request_logs(
@@ -385,24 +420,87 @@ pub async fn get_request_logs(
     let offset = offset.max(0);
 
     let mut qb = sqlx::QueryBuilder::new(
-        "SELECT seq, is_stream, is_warmup, t_start_ms, status, http_code, error_class, request_url, request_body, error_snippet FROM request_records WHERE run_id = ",
+        "SELECT r.seq, r.is_stream, r.is_warmup, r.t_start_ms, COALESCE(ci.corrected_status, r.status) AS status, r.http_code, COALESCE(ci.corrected_error_class, r.error_class) AS error_class, r.request_url, r.request_body, r.error_snippet, r.response_headers, r.request_id, r.upstream_request_id, ci.batch_id AS correction_batch_id, ci.match_method, ci.confidence, r.ttft_ms AS original_ttft_ms, r.e2e_ms AS original_e2e_ms, r.prompt_tokens AS original_prompt_tokens, r.completion_tokens AS original_completion_tokens, COALESCE(ci.ttft_not_applicable, 0) AS ttft_not_applicable, CASE WHEN ci.ttft_not_applicable=1 THEN NULL ELSE COALESCE(ci.server_ttft_ms, r.ttft_ms) END AS effective_ttft_ms, COALESCE(ci.server_e2e_ms, r.e2e_ms) AS effective_e2e_ms, COALESCE(ci.server_prompt_tokens, r.prompt_tokens) AS effective_prompt_tokens, COALESCE(ci.server_completion_tokens, r.completion_tokens) AS effective_completion_tokens FROM request_records r LEFT JOIN correction_batches cb ON cb.run_id=r.run_id AND cb.active=1 LEFT JOIN correction_items ci ON ci.batch_id=cb.id AND ci.request_record_id=r.id WHERE r.run_id = ",
     );
     qb.push_bind(run_id);
     if only_failed {
-        qb.push(" AND status = 'fail'");
+        qb.push(" AND COALESCE(ci.corrected_status, r.status) = 'fail'");
     }
     qb.push(" ORDER BY seq LIMIT ").push_bind(limit).push(" OFFSET ").push_bind(offset);
     let rows = qb.build().fetch_all(&state.db.pool).await?;
     let items = rows.iter().map(row_to_log).collect::<AppResult<Vec<_>>>()?;
 
-    let mut cb = sqlx::QueryBuilder::new("SELECT COUNT(*) FROM request_records WHERE run_id = ");
+    let mut cb = sqlx::QueryBuilder::new("SELECT COUNT(*) FROM request_records r LEFT JOIN correction_batches cb ON cb.run_id=r.run_id AND cb.active=1 LEFT JOIN correction_items ci ON ci.batch_id=cb.id AND ci.request_record_id=r.id WHERE r.run_id = ");
     cb.push_bind(run_id);
     if only_failed {
-        cb.push(" AND status = 'fail'");
+        cb.push(" AND COALESCE(ci.corrected_status, r.status) = 'fail'");
     }
     let total: i64 = cb.build_query_scalar().fetch_one(&state.db.pool).await?;
 
     Ok(RequestLogPage { rows: items, total })
+}
+
+// ---------------------------------------------------------------------------
+// 服务端日志修正
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn preview_data_correction(
+    state: State<'_, AppState>,
+    run_id: i64,
+    path: String,
+    options: CorrectionOptions,
+) -> AppResult<CorrectionPreview> {
+    crate::correction::preview(&state.db, run_id, &path, options).await
+}
+
+#[tauri::command]
+pub async fn preview_pasted_data_correction(
+    state: State<'_, AppState>,
+    run_id: i64,
+    json_text: String,
+    options: CorrectionOptions,
+) -> AppResult<CorrectionPreview> {
+    crate::correction::preview_pasted(&state.db, run_id, &json_text, options).await
+}
+
+#[tauri::command]
+pub async fn apply_data_correction(
+    state: State<'_, AppState>,
+    run_id: i64,
+    path: String,
+    expected_sha256: String,
+    options: CorrectionOptions,
+) -> AppResult<CorrectionBatchSummary> {
+    crate::correction::apply(&state.db, run_id, &path, &expected_sha256, options).await
+}
+
+#[tauri::command]
+pub async fn apply_pasted_data_correction(
+    state: State<'_, AppState>,
+    run_id: i64,
+    json_text: String,
+    expected_sha256: String,
+    options: CorrectionOptions,
+) -> AppResult<CorrectionBatchSummary> {
+    crate::correction::apply_pasted(&state.db, run_id, &json_text, &expected_sha256, options).await
+}
+
+#[tauri::command]
+pub async fn list_data_corrections(
+    state: State<'_, AppState>,
+    run_id: i64,
+) -> AppResult<Vec<CorrectionBatchSummary>> {
+    crate::correction::list_batches(&state.db, run_id).await
+}
+
+#[tauri::command]
+pub async fn set_active_data_correction(
+    state: State<'_, AppState>,
+    run_id: i64,
+    batch_id: Option<i64>,
+) -> AppResult<()> {
+    crate::correction::set_active(&state.db, run_id, batch_id).await
 }
 
 /// 删除单条测试记录：级联删表 + 删原始 jsonl 冷日志。单条与批量删除共用此实现。
@@ -502,9 +600,8 @@ pub async fn export_report(
     state: State<'_, AppState>,
     id: i64,
     path: String,
-    show_full_url: bool,
 ) -> AppResult<String> {
-    let data = crate::report::data::build_report_data(&state.db, id, show_full_url).await?;
+    let data = crate::report::data::build_report_data(&state.db, id, false).await?;
     let html = crate::report::render_report(&data)?;
     tokio::fs::write(&path, html).await?;
     Ok(path)
@@ -525,14 +622,26 @@ pub async fn export_compare_report(
     Ok(path)
 }
 
-/// 明细导出 CSV（request_records 全列）
+/// 明细导出 CSV：原始本地值与当前生效修正值并列，便于脱离应用审计。
 #[tauri::command]
 pub async fn export_csv(state: State<'_, AppState>, id: i64, path: String) -> AppResult<String> {
     let rows = sqlx::query(
         "SELECT seq, is_stream, is_warmup, is_retry, t_start_ms, conn_ms, first_byte_ms,
                 ttft_ms, e2e_ms, tpot_ms, output_tokens_per_sec, prompt_tokens,
-                completion_tokens, usage_from_api, status, http_code, error_class, error_snippet
-         FROM request_records WHERE run_id = ? ORDER BY seq",
+                completion_tokens, usage_from_api, status, http_code, error_class, error_snippet,
+                request_id, upstream_request_id,
+                ci.batch_id AS correction_batch_id, ci.match_method AS correction_match_method,
+                ci.confidence AS correction_confidence, ci.ttft_not_applicable,
+                CASE WHEN ci.ttft_not_applicable=1 THEN NULL ELSE COALESCE(ci.server_ttft_ms, r.ttft_ms) END AS effective_ttft_ms,
+                COALESCE(ci.server_e2e_ms, r.e2e_ms) AS effective_e2e_ms,
+                COALESCE(ci.server_prompt_tokens, r.prompt_tokens) AS effective_prompt_tokens,
+                COALESCE(ci.server_completion_tokens, r.completion_tokens) AS effective_completion_tokens,
+                COALESCE(ci.corrected_status, r.status) AS effective_status,
+                COALESCE(ci.corrected_error_class, r.error_class) AS effective_error_class
+         FROM request_records r
+         LEFT JOIN correction_batches cb ON cb.run_id=r.run_id AND cb.active=1
+         LEFT JOIN correction_items ci ON ci.batch_id=cb.id AND ci.request_record_id=r.id
+         WHERE r.run_id = ? ORDER BY r.seq",
     )
     .bind(id)
     .fetch_all(&state.db.pool)
@@ -541,9 +650,13 @@ pub async fn export_csv(state: State<'_, AppState>, id: i64, path: String) -> Ap
     let mut w = csv::Writer::from_writer(Vec::new());
     w.write_record([
         "seq", "is_stream", "is_warmup", "is_retry", "t_start_ms", "conn_ms", "first_byte_ms",
-        "ttft_ms", "e2e_ms", "tpot_ms", "output_tokens_per_sec", "prompt_tokens",
-        "completion_tokens", "usage_from_api", "status", "http_code", "error_class",
-        "error_snippet",
+        "original_ttft_ms", "effective_ttft_ms", "effective_ttft_not_applicable",
+        "original_e2e_ms", "effective_e2e_ms", "original_tpot_ms", "effective_tpot_ms",
+        "original_output_tokens_per_sec", "effective_output_tokens_per_sec",
+        "original_prompt_tokens", "effective_prompt_tokens", "original_completion_tokens", "effective_completion_tokens",
+        "original_usage_from_api", "original_status", "effective_status", "original_http_code",
+        "original_error_class", "effective_error_class", "error_snippet", "request_id", "upstream_request_id",
+        "correction_batch_id", "correction_match_method", "correction_confidence",
     ])
     .map_err(|e| AppError::msg(e.to_string()))?;
     for r in &rows {
@@ -553,6 +666,34 @@ pub async fn export_csv(state: State<'_, AppState>, id: i64, path: String) -> Ap
         let i64s = |k: &str| -> String {
             r.try_get::<Option<i64>, _>(k).ok().flatten().map(|v| v.to_string()).unwrap_or_default()
         };
+        let is_stream = r.try_get::<i64, _>("is_stream").unwrap_or(0) != 0;
+        let has_correction = r.try_get::<Option<i64>, _>("correction_batch_id").ok().flatten().is_some();
+        let effective_ttft = r.try_get::<Option<f64>, _>("effective_ttft_ms").ok().flatten();
+        let effective_e2e = r.try_get::<Option<f64>, _>("effective_e2e_ms").ok().flatten();
+        let effective_completion = r.try_get::<Option<i64>, _>("effective_completion_tokens").ok().flatten();
+        let (effective_tpot, effective_tps) = if has_correction {
+            let tpot = if is_stream {
+                match (effective_ttft, effective_e2e, effective_completion) {
+                    (Some(first), Some(end), Some(tokens)) if tokens >= 2 && end > first => Some((end - first) / (tokens - 1) as f64),
+                    _ => None,
+                }
+            } else { None };
+            let tps = if is_stream {
+                match (effective_ttft, effective_e2e, effective_completion) {
+                    (Some(first), Some(end), Some(tokens)) if tokens > 0 && end > first => Some(tokens as f64 / ((end - first) / 1000.0)),
+                    _ => None,
+                }
+            } else {
+                match (effective_e2e, effective_completion) {
+                    (Some(end), Some(tokens)) if end > 0.0 && tokens > 0 => Some(tokens as f64 / (end / 1000.0)),
+                    _ => None,
+                }
+            };
+            (tpot, tps)
+        } else {
+            (r.try_get::<Option<f64>, _>("tpot_ms").ok().flatten(), r.try_get::<Option<f64>, _>("output_tokens_per_sec").ok().flatten())
+        };
+        let fmto = |value: Option<f64>| value.map(|v| format!("{v:.2}")).unwrap_or_default();
         let record = [
             r.try_get::<i64, _>("seq").unwrap_or(0).to_string(),
             r.try_get::<i64, _>("is_stream").unwrap_or(0).to_string(),
@@ -562,16 +703,30 @@ pub async fn export_csv(state: State<'_, AppState>, id: i64, path: String) -> Ap
             f64s("conn_ms"),
             f64s("first_byte_ms"),
             f64s("ttft_ms"),
+            fmto(effective_ttft),
+            r.try_get::<i64, _>("ttft_not_applicable").unwrap_or(0).to_string(),
             f64s("e2e_ms"),
+            fmto(effective_e2e),
             f64s("tpot_ms"),
+            fmto(effective_tpot),
             f64s("output_tokens_per_sec"),
+            fmto(effective_tps),
             i64s("prompt_tokens"),
+            i64s("effective_prompt_tokens"),
             i64s("completion_tokens"),
+            i64s("effective_completion_tokens"),
             r.try_get::<i64, _>("usage_from_api").unwrap_or(0).to_string(),
             r.try_get::<String, _>("status").unwrap_or_default(),
+            r.try_get::<String, _>("effective_status").unwrap_or_default(),
             i64s("http_code"),
             r.try_get::<Option<String>, _>("error_class").ok().flatten().unwrap_or_default(),
+            r.try_get::<Option<String>, _>("effective_error_class").ok().flatten().unwrap_or_default(),
             r.try_get::<Option<String>, _>("error_snippet").ok().flatten().unwrap_or_default(),
+            r.try_get::<Option<String>, _>("request_id").ok().flatten().unwrap_or_default(),
+            r.try_get::<Option<String>, _>("upstream_request_id").ok().flatten().unwrap_or_default(),
+            i64s("correction_batch_id"),
+            r.try_get::<Option<String>, _>("correction_match_method").ok().flatten().unwrap_or_default(),
+            f64s("correction_confidence"),
         ];
         w.write_record(&record).map_err(|e| AppError::msg(e.to_string()))?;
     }

@@ -161,6 +161,8 @@ export default function NewTest() {
       apiKey: "", // 运行时后端经 preset 取 or 前端填充？——见 pickPreset
       model: p.defaultModel ?? c.model,
       customHeaders: p.customHeaders,
+      requestIdResponseHeader: p.requestIdResponseHeader,
+      upstreamRequestIdResponseHeader: p.upstreamRequestIdResponseHeader,
       endpointOverride: p.endpointOverride,
       priceInput: p.priceInput,
       priceOutput: p.priceOutput,

@@ -186,6 +186,8 @@ mod tests {
             api_key: "sk-test-key-123456".into(),
             model: "gpt-4o-mini".into(),
             custom_headers: vec![],
+            request_id_response_header: "x-oneapi-request-id".into(),
+            upstream_request_id_response_header: None,
             endpoint_override: None,
             price_input: None,
             price_output: None,

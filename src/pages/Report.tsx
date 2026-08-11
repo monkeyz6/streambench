@@ -5,23 +5,38 @@ import { SBCharts } from "../charts";
 import EChart from "../components/EChart";
 import { GhostButton, GlassCard, GradientButton, PageHeader, StatCard, fmtK, fmtMs, fmtPct, mono } from "../components/ui";
 import { exportRawJsonl, exportReport, exportCsv, getReportData } from "../ipc";
+import CorrectionModal from "../modals/CorrectionModal";
 import { useAppStore } from "../stores/app";
 import type { ReportData } from "../types";
 
 const PCT_NAMES: Record<string, string> = {
   ttft: "TTFT（流式）",
-  ttftNonStream: "TTFT（非流式首字节）",
   e2e: "E2E 延迟",
   tpot: "TPOT",
   conn: "建连耗时",
 };
 
+function fmtShanghai(iso: string | null): string {
+  if (!iso) return "—";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "—";
+  return new Intl.DateTimeFormat("zh-CN", {
+    timeZone: "Asia/Shanghai",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(date).replace(/\//g, "-");
+}
+
 export default function Report() {
   const { reportId, theme, toast, go } = useAppStore();
   const [data, setData] = useState<ReportData | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [fullUrl, setFullUrl] = useState(false);
   const [failOpen, setFailOpen] = useState(false);
+  const [correctionOpen, setCorrectionOpen] = useState(false);
 
   useEffect(() => {
     if (reportId == null) return;
@@ -49,7 +64,7 @@ export default function Report() {
   }
 
   const r = data.run;
-  const dateLabel = (r.startedAt ?? "").slice(0, 16).replace("T", " ");
+  const dateLabel = fmtShanghai(r.startedAt);
   const achieveNote =
     r.actualRpm != null && r.expectedRpm
       ? `目标 ${r.expectedRpm} · 达成 ${Math.round((r.actualRpm / r.expectedRpm) * 100)}%`
@@ -62,7 +77,7 @@ export default function Report() {
         filters: [{ name: "HTML", extensions: ["html"] }],
       });
       if (!path) return;
-      await exportReport(r.id, path, fullUrl);
+      await exportReport(r.id, path);
       toast(`已导出自包含报告：${path}`);
     } catch (e) {
       toast(String(e));
@@ -99,6 +114,7 @@ export default function Report() {
         title={
           <span style={{ display: "flex", alignItems: "center", gap: 10 }}>
             {r.channelTag}
+            {r.activeCorrection && <span style={{ fontSize: 11, fontWeight: 700, padding: "3px 8px", borderRadius: 10, background: "rgba(var(--accT),.15)", color: "var(--acc)" }}>已修正</span>}
             <span style={{ fontSize: 11, fontWeight: 600, padding: "3px 10px", borderRadius: 10, background: r.status === "completed" ? "rgba(var(--accT),.15)" : "rgba(255,179,64,.18)", color: r.status === "completed" ? "var(--acc)" : "var(--warn2)" }}>
               {r.status === "completed" ? "完成" : "中止"}
             </span>
@@ -118,10 +134,7 @@ export default function Report() {
             <GhostButton onClick={() => go("history")}>← 历史</GhostButton>
             <GhostButton small onClick={doCsv}>CSV</GhostButton>
             <GhostButton small onClick={doJsonl}>JSONL</GhostButton>
-            <label style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 11, color: "var(--sub)", cursor: "pointer" }}>
-              <input type="checkbox" checked={fullUrl} onChange={(e) => setFullUrl(e.target.checked)} style={{ accentColor: "var(--acc)" }} />
-              完整 baseUrl
-            </label>
+            <GhostButton small onClick={() => setCorrectionOpen(true)}>导入修正数据</GhostButton>
             <GradientButton onClick={doExport}>导出自包含 HTML</GradientButton>
           </>
         }
@@ -136,6 +149,8 @@ export default function Report() {
         <StatCard label="总请求数" value={r.totalRequests} note={data.warmupExcluded > 0 ? `另有预热 ${data.warmupExcluded} 不计` : undefined} />
         <StatCard label="总 tokens" value={fmtK(r.totalTokens)} note={`in ${fmtK(r.promptTokens)} / out ${fmtK(r.completionTokens)}`} />
       </div>
+
+      {data.correction && <CorrectionAudit correction={data.correction} />}
 
       {/* 图表区（PRD FR-8.4 全 8 项） */}
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
@@ -236,10 +251,36 @@ export default function Report() {
 
       <span style={{ fontSize: 11.5, color: "var(--mut)" }}>
         token 来源：API 返回 {srcPct ?? "—"}% · 本地估算 {srcPct == null ? "—" : 100 - srcPct}%（tiktoken 近似） ·
-        baseUrl 默认脱敏 · Key 永不出现在报告中 · StreamBench v{data.toolVersion}
+        {data.correction ? "服务端修正已应用；RPM/RPS/在途/整场时长保留本地口径 · " : ""}baseUrl 默认脱敏 · Key 永不出现在报告中 · StreamBench v{data.toolVersion}
       </span>
+
+      {correctionOpen && <CorrectionModal
+        runId={r.id}
+        requestIdHeader={data.config.requestIdResponseHeader}
+        upstreamRequestIdHeader={data.config.upstreamRequestIdResponseHeader}
+        onClose={() => setCorrectionOpen(false)}
+        onApplied={() => getReportData(r.id).then(setData).catch((e) => toast(String(e)))}
+      />}
     </div>
   );
+}
+
+function CorrectionAudit({ correction }: { correction: NonNullable<ReportData["correction"]> }) {
+  const fmt = (v: number | null) => v == null ? "—" : Math.round(v * 100) / 100;
+  return <GlassCard pad="14px 18px" style={{ gap: 8, border: "1px solid rgba(var(--accT),.28)" }}>
+    <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+      <h2 style={{ margin: 0, fontSize: 13, color: "var(--ink)" }}>服务端数据修正</h2>
+      <span style={{ fontSize: 11.5, color: "var(--sub)", fontFamily: mono }}>{correction.sourceName}</span>
+      <span style={{ marginLeft: "auto", fontSize: 11, color: "var(--mut)" }}>批次 #{correction.batchId} · ID {correction.requestIdMatches + correction.upstreamRequestIdMatches} · 时间 {correction.timeMatches} · 歧义 {correction.ambiguousRows} · 未匹配 {correction.unmatchedExternalRows}/{correction.unmatchedLocalRecords}</span>
+    </div>
+    <span style={{ fontSize: 10.5, color: "var(--mut)", fontFamily: mono }}>SHA-256 {correction.sourceSha256} · {correction.importedAt} · 有效 {correction.validRows} / 无效 {correction.invalidRows}</span>
+    <div style={{ overflowX: "auto" }}>
+      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 11.5 }}>
+        <thead><tr>{["指标", "修正前", "修正后"].map((h, i) => <th key={h} style={{ padding: "6px 8px", textAlign: i === 0 ? "left" : "right", fontSize: 10.5, color: "var(--mut)", borderBottom: "1px solid var(--dim)" }}>{h}</th>)}</tr></thead>
+        <tbody>{correction.metrics.map((m) => <tr key={m.name}><td style={{ padding: "6px 8px", color: "var(--sub2)" }}>{m.name}</td><td style={{ padding: "6px 8px", textAlign: "right", fontFamily: mono }}>{fmt(m.original)} {m.unit}</td><td style={{ padding: "6px 8px", textAlign: "right", fontFamily: mono, color: "var(--acc)", fontWeight: 700 }}>{fmt(m.corrected)} {m.unit}</td></tr>)}</tbody>
+      </table>
+    </div>
+  </GlassCard>;
 }
 
 function ChartCard(props: { title: string; children: React.ReactNode }) {

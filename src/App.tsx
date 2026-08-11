@@ -16,7 +16,7 @@ const NAV: { page: Page; icon: string; text: string }[] = [
   { page: "new", icon: "▶", text: "新建测试" },
   { page: "monitor", icon: "◉", text: "实时监控" },
   { page: "history", icon: "≡", text: "历史测试" },
-  { page: "logs", icon: "▤", text: "日志" },
+  { page: "logs", icon: "▤", text: "请求记录" },
   { page: "compare", icon: "⇄", text: "对比报告" },
   { page: "channels", icon: "⌘", text: "渠道预设" },
 ];
@@ -157,7 +157,7 @@ export default function App() {
           </button>
         </div>
         <div style={{ padding: "6px 16px 14px", display: "flex", alignItems: "center", gap: 8, fontFamily: "'JetBrains Mono',monospace", fontSize: 10.5, color: "var(--mut)" }}>
-          <span>db {dbStats ? fmtBytes(dbStats.dbSizeBytes) : "—"} · v1.0.0</span>
+          <span>db {dbStats ? fmtBytes(dbStats.dbSizeBytes) : "—"} · v1.0.1</span>
           <span
             onClick={() => void doVacuum()}
             title="删除记录不会自动把磁盘空间还给系统，点这里手动整理一次（VACUUM）"

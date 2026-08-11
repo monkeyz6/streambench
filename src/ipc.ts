@@ -5,6 +5,9 @@ import type {
   BatchDeleteResult,
   ChannelPreset,
   CompareData,
+  CorrectionBatchSummary,
+  CorrectionOptions,
+  CorrectionPreview,
   ConfigTemplate,
   ConnTestResult,
   DbStats,
@@ -47,11 +50,25 @@ export const updateRunTag = (id: number, channelTag: string, note: string | null
 export const getRequestLogs = (runId: number, onlyFailed: boolean, offset: number, limit: number) =>
   invoke<RequestLogPage>("get_request_logs", { runId, onlyFailed, offset, limit });
 
+// --- 服务端日志修正 ---
+export const previewDataCorrection = (runId: number, path: string, options: CorrectionOptions) =>
+  invoke<CorrectionPreview>("preview_data_correction", { runId, path, options });
+export const previewPastedDataCorrection = (runId: number, jsonText: string, options: CorrectionOptions) =>
+  invoke<CorrectionPreview>("preview_pasted_data_correction", { runId, jsonText, options });
+export const applyDataCorrection = (runId: number, path: string, expectedSha256: string, options: CorrectionOptions) =>
+  invoke<CorrectionBatchSummary>("apply_data_correction", { runId, path, expectedSha256, options });
+export const applyPastedDataCorrection = (runId: number, jsonText: string, expectedSha256: string, options: CorrectionOptions) =>
+  invoke<CorrectionBatchSummary>("apply_pasted_data_correction", { runId, jsonText, expectedSha256, options });
+export const listDataCorrections = (runId: number) =>
+  invoke<CorrectionBatchSummary[]>("list_data_corrections", { runId });
+export const setActiveDataCorrection = (runId: number, batchId: number | null) =>
+  invoke<void>("set_active_data_correction", { runId, batchId });
+
 // --- 报告 ---
 export const getReportData = (id: number) => invoke<ReportData>("get_report_data", { id });
 export const getCompareData = (ids: number[]) => invoke<CompareData>("get_compare_data", { ids });
-export const exportReport = (id: number, path: string, showFullUrl: boolean) =>
-  invoke<string>("export_report", { id, path, showFullUrl });
+export const exportReport = (id: number, path: string) =>
+  invoke<string>("export_report", { id, path });
 export const exportCompareReport = (ids: number[], path: string) =>
   invoke<string>("export_compare_report", { ids, path });
 export const exportCsv = (id: number, path: string) => invoke<string>("export_csv", { id, path });

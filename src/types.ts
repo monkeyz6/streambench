@@ -12,6 +12,8 @@ export interface ChannelPreset {
   apiKey: string;
   defaultModel: string | null;
   customHeaders: [string, string][];
+  requestIdResponseHeader: string;
+  upstreamRequestIdResponseHeader: string | null;
   endpointOverride: string | null;
   priceInput: number | null;
   priceOutput: number | null;
@@ -50,6 +52,8 @@ export interface TestConfig {
   apiKey: string;
   model: string;
   customHeaders: [string, string][];
+  requestIdResponseHeader: string;
+  upstreamRequestIdResponseHeader: string | null;
   endpointOverride: string | null;
   priceInput: number | null;
   priceOutput: number | null;
@@ -165,6 +169,15 @@ export interface RunSummary {
   /** JSON 字符串 {"http_429":12,...} */
   errorBreakdown: string;
   costEstimate: number | null;
+  activeCorrection: CorrectionBadge | null;
+}
+
+export interface CorrectionBadge {
+  batchId: number;
+  sourceName: string;
+  importedAt: string;
+  matchedRecords: number;
+  totalRecords: number;
 }
 
 export interface RunFilter {
@@ -181,7 +194,7 @@ export interface RunDetail {
   config: TestConfig;
 }
 
-// --- 请求日志（菜单「日志」）：成功响应内容按设计不落库，仅失败请求有 errorSnippet ---
+// --- 请求记录：成功响应内容按设计不落库，仅失败请求有 errorSnippet ---
 
 export interface RequestLogRow {
   seq: number;
@@ -194,6 +207,78 @@ export interface RequestLogRow {
   requestUrl: string | null;
   requestBody: string | null;
   errorSnippet: string | null;
+  responseHeaders: string | null;
+  requestId: string | null;
+  upstreamRequestId: string | null;
+  correction: RequestCorrectionInfo | null;
+}
+
+export interface RequestCorrectionInfo {
+  batchId: number;
+  matchMethod: string;
+  confidence: number;
+  originalTtftMs: number | null;
+  effectiveStatus: string;
+  effectiveTtftMs: number | null;
+  ttftNotApplicable: boolean;
+  originalE2eMs: number | null;
+  effectiveE2eMs: number | null;
+  originalPromptTokens: number | null;
+  effectivePromptTokens: number | null;
+  originalCompletionTokens: number | null;
+  effectiveCompletionTokens: number | null;
+}
+
+export interface CorrectionOptions {
+  requestIdHeader: string | null;
+  upstreamRequestIdHeader: string | null;
+  timeWindowMs: number | null;
+  clockOffsetMs: number | null;
+  selectedSheet: string | null;
+  allowModelMismatch: boolean;
+}
+
+export interface CorrectionMetricDelta {
+  name: string;
+  unit: string;
+  original: number | null;
+  corrected: number | null;
+}
+
+export interface CorrectionPreviewRow {
+  sourceRow: number;
+  requestSeq: number | null;
+  state: string;
+  matchMethod: string | null;
+  confidence: number | null;
+  reason: string | null;
+}
+
+export interface CorrectionPreview {
+  sourceName: string;
+  sourceFormat: string;
+  sourceSha256: string;
+  selectedSheet: string | null;
+  candidateSheets: string[];
+  validRows: number;
+  invalidRows: number;
+  matchedRecords: number;
+  requestIdMatches: number;
+  upstreamRequestIdMatches: number;
+  timeMatches: number;
+  ambiguousRows: number;
+  unmatchedExternalRows: number;
+  unmatchedLocalRecords: number;
+  clockOffsetMs: number;
+  metrics: CorrectionMetricDelta[];
+  rows: CorrectionPreviewRow[];
+}
+
+export interface CorrectionBatchSummary extends Omit<CorrectionPreview, "selectedSheet" | "candidateSheets" | "rows"> {
+  batchId: number;
+  runId: number;
+  importedAt: string;
+  active: boolean;
 }
 
 export interface RequestLogPage {
@@ -291,6 +376,7 @@ export interface ReportData {
   streamVs: StreamVsRow[] | null;
   percentiles: PercentileRow[];
   failures: FailureRow[];
+  correction: CorrectionBatchSummary | null;
   warmupExcluded: number;
   toolVersion: string;
   generatedAt: string;
@@ -388,6 +474,8 @@ export function defaultTestConfig(): TestConfig {
     apiKey: "",
     model: "",
     customHeaders: [],
+    requestIdResponseHeader: "x-oneapi-request-id",
+    upstreamRequestIdResponseHeader: null,
     endpointOverride: null,
     priceInput: null,
     priceOutput: null,

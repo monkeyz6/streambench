@@ -37,6 +37,12 @@ pub struct ChannelPreset {
     pub default_model: Option<String>,
     /// [["k","v"],...]
     pub custom_headers: Vec<(String, String)>,
+    /// 从响应头提取服务端 request_id；按渠道配置，大小写不敏感。
+    #[serde(default = "default_request_id_response_header")]
+    pub request_id_response_header: String,
+    /// 可选的上游 request_id 响应头。
+    #[serde(default)]
+    pub upstream_request_id_response_header: Option<String>,
     pub endpoint_override: Option<String>,
     pub price_input: Option<f64>,
     pub price_output: Option<f64>,
@@ -128,6 +134,10 @@ pub struct TestConfig {
     pub model: String,
     #[serde(default)]
     pub custom_headers: Vec<(String, String)>,
+    #[serde(default = "default_request_id_response_header")]
+    pub request_id_response_header: String,
+    #[serde(default)]
+    pub upstream_request_id_response_header: Option<String>,
     pub endpoint_override: Option<String>,
     pub price_input: Option<f64>,
     pub price_output: Option<f64>,
@@ -184,6 +194,9 @@ pub struct TestConfig {
 
 fn default_http_version() -> HttpVersion {
     HttpVersion::Auto
+}
+fn default_request_id_response_header() -> String {
+    "x-oneapi-request-id".into()
 }
 fn default_true() -> bool {
     true
@@ -367,6 +380,18 @@ pub struct RunSummary {
     /// JSON {"http_429":12,...}
     pub error_breakdown: String,
     pub cost_estimate: Option<f64>,
+    /// 当前生效的服务端数据修正批次；无批次时保持 None。
+    pub active_correction: Option<CorrectionBadge>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CorrectionBadge {
+    pub batch_id: i64,
+    pub source_name: String,
+    pub imported_at: String,
+    pub matched_records: i64,
+    pub total_records: i64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -412,6 +437,130 @@ pub struct RequestLogRow {
     pub request_body: Option<String>,
     /// 仅失败请求有值：响应/错误文本（截断脱敏）
     pub error_snippet: Option<String>,
+    /// 过滤、脱敏、限长后的响应头 JSON。
+    pub response_headers: Option<String>,
+    pub request_id: Option<String>,
+    pub upstream_request_id: Option<String>,
+    pub correction: Option<RequestCorrectionInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestCorrectionInfo {
+    pub batch_id: i64,
+    pub match_method: String,
+    pub confidence: f64,
+    pub original_ttft_ms: Option<f64>,
+    pub effective_status: String,
+    pub effective_ttft_ms: Option<f64>,
+    pub ttft_not_applicable: bool,
+    pub original_e2e_ms: Option<f64>,
+    pub effective_e2e_ms: Option<f64>,
+    pub original_prompt_tokens: Option<i64>,
+    pub effective_prompt_tokens: Option<i64>,
+    pub original_completion_tokens: Option<i64>,
+    pub effective_completion_tokens: Option<i64>,
+}
+
+// ---------------------------------------------------------------------------
+// 服务端日志导入与修正（独立批次；不覆盖原始 request_records）
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CorrectionOptions {
+    /// 导入时临时覆盖本次匹配使用的响应头名；None 使用测试快照。
+    pub request_id_header: Option<String>,
+    pub upstream_request_id_header: Option<String>,
+    pub time_window_ms: Option<i64>,
+    /// None 表示自动估计时钟偏移。
+    pub clock_offset_ms: Option<i64>,
+    /// XLSX 若有多张候选数据表，可在预览后指定本次读取的工作表名。
+    #[serde(default)]
+    pub selected_sheet: Option<String>,
+    #[serde(default)]
+    pub allow_model_mismatch: bool,
+}
+
+impl Default for CorrectionOptions {
+    fn default() -> Self {
+        Self {
+            request_id_header: None,
+            upstream_request_id_header: None,
+            time_window_ms: Some(5_000),
+            clock_offset_ms: None,
+            selected_sheet: None,
+            allow_model_mismatch: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CorrectionMetricDelta {
+    pub name: String,
+    pub unit: String,
+    pub original: Option<f64>,
+    pub corrected: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CorrectionPreviewRow {
+    pub source_row: i64,
+    pub request_seq: Option<i64>,
+    pub state: String,
+    pub match_method: Option<String>,
+    pub confidence: Option<f64>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CorrectionPreview {
+    pub source_name: String,
+    pub source_format: String,
+    pub source_sha256: String,
+    pub selected_sheet: Option<String>,
+    /// XLSX 中同样包含必需字段的工作表；只有多张时才需要用户选择。
+    #[serde(default)]
+    pub candidate_sheets: Vec<String>,
+    pub valid_rows: i64,
+    pub invalid_rows: i64,
+    pub matched_records: i64,
+    pub request_id_matches: i64,
+    pub upstream_request_id_matches: i64,
+    pub time_matches: i64,
+    pub ambiguous_rows: i64,
+    pub unmatched_external_rows: i64,
+    pub unmatched_local_records: i64,
+    pub clock_offset_ms: i64,
+    pub metrics: Vec<CorrectionMetricDelta>,
+    /// 最多 200 条代表性记录，完整结果在应用时由后端重新计算。
+    pub rows: Vec<CorrectionPreviewRow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CorrectionBatchSummary {
+    pub batch_id: i64,
+    pub run_id: i64,
+    pub source_name: String,
+    pub source_format: String,
+    pub source_sha256: String,
+    pub imported_at: String,
+    pub active: bool,
+    pub valid_rows: i64,
+    pub invalid_rows: i64,
+    pub matched_records: i64,
+    pub request_id_matches: i64,
+    pub upstream_request_id_matches: i64,
+    pub time_matches: i64,
+    pub ambiguous_rows: i64,
+    pub unmatched_external_rows: i64,
+    pub unmatched_local_records: i64,
+    pub clock_offset_ms: i64,
+    pub metrics: Vec<CorrectionMetricDelta>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -545,6 +694,7 @@ pub struct ReportData {
     pub stream_vs: Option<Vec<StreamVsRow>>,
     pub percentiles: Vec<PercentileRow>,
     pub failures: Vec<FailureRow>,
+    pub correction: Option<CorrectionBatchSummary>,
     pub warmup_excluded: i64,
     pub tool_version: String,
     pub generated_at: String,
@@ -728,6 +878,8 @@ mod tests {
             api_key: "sk-test".into(),
             model: "gpt-4o-mini".into(),
             custom_headers: vec![("x-a".into(), "b".into())],
+            request_id_response_header: "x-oneapi-request-id".into(),
+            upstream_request_id_response_header: None,
             endpoint_override: None,
             price_input: None,
             price_output: None,

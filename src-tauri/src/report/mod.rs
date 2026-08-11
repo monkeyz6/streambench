@@ -5,7 +5,9 @@
 pub mod data;
 
 use crate::error::AppResult;
-use crate::models::{CompareData, ReportData};
+use crate::models::{CompareData, MetricCmpRow, ParamDiffRow, ReportData};
+use serde::Serialize;
+use serde_json::{json, Value};
 
 static REPORT_TPL: &str = include_str!("templates/report.html.tera");
 static COMPARE_TPL: &str = include_str!("templates/compare.html.tera");
@@ -22,22 +24,167 @@ fn render(template: &str, name: &str, title: &str, data_json: String) -> AppResu
     tera.add_raw_template(name, template)?;
     let mut ctx = tera::Context::new();
     ctx.insert("title", title);
-    ctx.insert("echarts_js", ECHARTS_JS);
-    ctx.insert("charts_js", CHARTS_JS);
+    // ECharts 压缩包中含有默认占位符字符；外发报告不应含该占位符。
+    let clean_echarts = ECHARTS_JS.replace('—', "");
+    let clean_charts = CHARTS_JS.replace('—', "");
+    ctx.insert("echarts_js", &clean_echarts);
+    ctx.insert("charts_js", &clean_charts);
     ctx.insert("data_json", &escape_script(&data_json));
     Ok(tera.render(name, &ctx)?)
 }
 
+/// 面向外发 HTML 的最小数据集。刻意不复用 API DTO，避免在 HTML 源码中留下
+/// 修正审计、工具版本、Base URL、认证信息或其他不需要的配置快照。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HtmlReportData<'a> {
+    run: Value,
+    config: Value,
+    ttft_hist: &'a Option<crate::models::HistData>,
+    scatter: &'a [crate::models::ScatterPoint],
+    rate_series: &'a [crate::models::RateSample],
+    inflight_series: &'a [crate::models::TimeCount],
+    outcome_series: &'a [crate::models::OutcomeSample],
+    error_breakdown: &'a [crate::models::NamedCount],
+    tokens_series: &'a [crate::models::TimeCount],
+    stream_vs: &'a Option<Vec<crate::models::StreamVsRow>>,
+    percentiles: Vec<&'a crate::models::PercentileRow>,
+    failures: Vec<&'a crate::models::FailureRow>,
+}
+
+fn clean_report_data(data: &ReportData) -> HtmlReportData<'_> {
+    let r = &data.run;
+    let c = &data.config;
+    HtmlReportData {
+        run: json!({
+            "channelTag": r.channel_tag,
+            "note": r.note,
+            "protocol": r.protocol,
+            "model": r.model,
+            "status": r.status,
+            "stopReason": r.stop_reason,
+            "startedAt": shanghai_time(r.started_at.as_deref()),
+            "finishedAt": shanghai_time(r.finished_at.as_deref()),
+            "totalRequests": r.total_requests,
+            "successCount": r.success_count,
+            "failCount": r.fail_count,
+            "successRate": r.success_rate,
+            "actualRpm": r.actual_rpm,
+            "rps": r.rps,
+            "ttftP50": r.ttft_p50,
+            "ttftP99": r.ttft_p99,
+            "totalTokens": r.total_tokens,
+            "promptTokens": r.prompt_tokens,
+            "completionTokens": r.completion_tokens,
+        }),
+        config: json!({
+            "protocol": c.protocol,
+            "model": c.model,
+            "mode": c.mode,
+            "totalRequests": c.total_requests,
+            "durationSecs": c.duration_secs,
+            "concurrency": c.concurrency,
+            "streamPct": c.stream_pct,
+            "maxTokens": c.max_tokens,
+            "temperature": c.temperature,
+            "topP": c.top_p,
+            "jitterMs": c.jitter_ms,
+            "retryLabel": if c.retry.enabled { format!("重试×{}", c.retry.max_retries) } else { "不重试".into() },
+            "tokenCap": c.token_cap,
+            "costCap": c.cost_cap,
+            "timeoutSecs": c.timeout_secs,
+            "firstTokenTimeoutSecs": c.first_token_timeout_secs,
+            "proxy": c.proxy,
+            "httpVersion": c.http_version,
+            "connectionReuse": c.connection_reuse,
+        }),
+        ttft_hist: &data.ttft_hist,
+        scatter: &data.scatter,
+        rate_series: &data.rate_series,
+        inflight_series: &data.inflight_series,
+        outcome_series: &data.outcome_series,
+        error_breakdown: &data.error_breakdown,
+        tokens_series: &data.tokens_series,
+        stream_vs: &data.stream_vs,
+        percentiles: data.percentiles.iter().filter(|r| percentile_has_value(r)).collect(),
+        failures: data.failures.iter().collect(),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HtmlCompareData<'a> {
+    display_tags: &'a [String],
+    param_diff: Vec<&'a ParamDiffRow>,
+    has_param_diff: bool,
+    metrics_table: Vec<&'a MetricCmpRow>,
+    ttft_overlay: &'a Option<crate::models::TtftOverlay>,
+    percentile_groups: &'a [crate::models::TagSeries],
+    success_rates: &'a [Option<f64>],
+    actual_rpms: &'a [Option<f64>],
+    tokens_per_sec: &'a [Option<f64>],
+    error_categories: &'a [String],
+    error_matrix: &'a [Vec<i64>],
+    auto_summary: &'a str,
+    trend: &'a Option<crate::models::TrendData>,
+}
+
+fn clean_compare_data(data: &CompareData) -> HtmlCompareData<'_> {
+    let blocked_params = ["期望 RPM", "预热", "熔断", "baseUrl"];
+    HtmlCompareData {
+        display_tags: &data.display_tags,
+        param_diff: data
+            .param_diff
+            .iter()
+            .filter(|row| !blocked_params.iter().any(|name| row.name.contains(name)))
+            .filter(|row| row.values.iter().all(|v| !v.is_empty() && v != "—"))
+            .collect(),
+        has_param_diff: data.param_diff.iter().any(|row| {
+            !blocked_params.iter().any(|name| row.name.contains(name))
+                && row.values.iter().all(|v| !v.is_empty() && v != "—")
+                && row.differs
+        }),
+        metrics_table: data
+            .metrics_table
+            .iter()
+            .filter(|row| row.name != "RPM 达成率")
+            .filter(|row| row.values.iter().all(Option::is_some))
+            .collect(),
+        ttft_overlay: &data.ttft_overlay,
+        percentile_groups: &data.percentile_groups,
+        success_rates: &data.success_rates,
+        actual_rpms: &data.actual_rpms,
+        tokens_per_sec: &data.tokens_per_sec,
+        error_categories: &data.error_categories,
+        error_matrix: &data.error_matrix,
+        auto_summary: &data.auto_summary,
+        trend: &data.trend,
+    }
+}
+
+fn percentile_has_value(row: &crate::models::PercentileRow) -> bool {
+    [row.min, row.avg, row.p50, row.p90, row.p95, row.p99, row.max]
+        .iter()
+        .any(Option::is_some)
+}
+
+fn shanghai_time(value: Option<&str>) -> Option<String> {
+    let offset = chrono::FixedOffset::east_opt(8 * 3600).expect("UTC+08:00 is valid");
+    value
+        .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
+        .map(|dt| dt.with_timezone(&offset).format("%Y-%m-%d %H:%M:%S").to_string())
+}
+
 /// 渲染单测试自包含 HTML
 pub fn render_report(data: &ReportData) -> AppResult<String> {
-    let title = format!("{} · StreamBench 压测报告", data.run.channel_tag);
-    render(REPORT_TPL, "report", &title, serde_json::to_string(data)?)
+    let title = format!("{} · 压测报告", data.run.channel_tag);
+    render(REPORT_TPL, "report", &title, serde_json::to_string(&clean_report_data(data))?)
 }
 
 /// 渲染对比报告自包含 HTML
 pub fn render_compare(data: &CompareData) -> AppResult<String> {
-    let title = format!("{} · StreamBench 对比报告", data.display_tags.join(" vs "));
-    render(COMPARE_TPL, "compare", &title, serde_json::to_string(data)?)
+    let title = format!("{} · 压测对比报告", data.display_tags.join(" vs "));
+    render(COMPARE_TPL, "compare", &title, serde_json::to_string(&clean_compare_data(data))?)
 }
 
 #[cfg(test)]
@@ -92,6 +239,7 @@ mod tests {
             usage_source_ratio: Some(0.92),
             error_breakdown: r#"{"http_429":2}"#.into(),
             cost_estimate: None,
+            active_correction: None,
         }
     }
 
@@ -156,6 +304,7 @@ mod tests {
             warmup_excluded: 5,
             tool_version: "1.0.0".into(),
             generated_at: "2026-07-03 12:00".into(),
+            correction: None,
         }
     }
 
@@ -167,8 +316,26 @@ mod tests {
         assert!(html.contains("SBCharts"), "chartOptions.js 应已内联");
         // </script> 已转义，不会提前截断数据块
         assert!(html.contains(r#"rate limited <\/script>"#));
-        // Key 形态的字符串来自造数（脱敏在采集层完成），此处仅确认标题与结构
-        assert!(html.contains("STREAMBENCH REPORT") || html.contains("StreamBench"));
+        assert!(html.contains("压测报告"));
+        assert!(html.contains("2026-07-03 18:00:00"));
+        assert!(!html.contains("UTC+08:00"));
+        for forbidden in [
+            "STREAMBENCH",
+            "StreamBench",
+            "baseUrl",
+            "relay.example.com",
+            "correction",
+            "已修正",
+            "工具版本",
+            "期望 RPM",
+            "预热",
+            "熔断",
+            "—",
+            "ttftNonStream",
+            "非流式首字节",
+        ] {
+            assert!(!html.contains(forbidden), "HTML 泄漏了 {forbidden}");
+        }
         // 深/浅双主题：两套变量 + 切换按钮 + 图表重建入口
         assert!(html.contains(r#"html[data-theme="dark"]"#));
         assert!(html.contains(r#"html[data-theme="light"]"#));
@@ -195,6 +362,10 @@ mod tests {
             param_diff: vec![ParamDiffRow {
                 name: "最大并发".into(),
                 values: vec!["20".into(), "50".into()],
+                differs: true,
+            }, ParamDiffRow {
+                name: "期望 RPM".into(),
+                values: vec!["300".into(), "500".into()],
                 differs: true,
             }],
             has_param_diff: true,
@@ -229,5 +400,8 @@ mod tests {
         assert!(html.contains("A厂 vs B厂"));
         assert!(html.contains("AUTO SUMMARY") || html.contains("autoSummary"));
         assert!(html.len() > 1_000_000);
+        for forbidden in ["StreamBench", "baseUrl", "relay.example.com", "已修正", "期望 RPM", "—"] {
+            assert!(!html.contains(forbidden), "对比 HTML 泄漏了 {forbidden}");
+        }
     }
 }

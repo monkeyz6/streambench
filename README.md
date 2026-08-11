@@ -21,11 +21,7 @@ TTFT / TPOT / RPM / token 吞吐等流式指标，留档、对比、自包含 HT
 
 ## 截图
 
-![新建测试](docs/screenshots/new-test.png)
-
-![实时监控](docs/screenshots/monitor.png)
-
-![测试报告](docs/screenshots/report.png)
+![历史测试：真实压测数据](docs/screenshots/history.png)
 
 ## 快速开始
 

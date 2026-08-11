@@ -245,10 +245,39 @@ export function Dropdown(props: {
   disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const [anchor, setAnchor] = useState<{ top: number; left: number; width: number } | null>(null);
+  const triggerRef = useRef<HTMLDivElement>(null);
+  // GlassCard 使用 backdrop-filter，会创建新的堆叠上下文；历史列表卡片因此可能盖住
+  // 筛选下拉菜单。菜单改为 portal 到 .sb-root，并以视口坐标定位，避免受兄弟卡片层级影响。
+  const portalTarget = document.querySelector(".sb-root") ?? document.body;
+
+  const toggle = () => {
+    if (props.disabled) return;
+    if (open) {
+      setOpen(false);
+      return;
+    }
+    const rect = triggerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    setAnchor({ top: rect.bottom + 5, left: rect.left, width: rect.width });
+    setOpen(true);
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    const close = () => setOpen(false);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    return () => {
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+    };
+  }, [open]);
+
   return (
-    <div style={{ position: "relative" }}>
+    <div ref={triggerRef} style={{ position: "relative" }}>
       <div
-        onClick={() => !props.disabled && setOpen(!open)}
+        onClick={toggle}
         style={{
           height: 37,
           padding: "0 12px",
@@ -284,15 +313,15 @@ export function Dropdown(props: {
           <path d="M1 1l4.5 4.5L10 1" stroke="currentColor" strokeWidth="1.6" fill="none" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       </div>
-      {open && (
+      {open && anchor && createPortal(
         <>
-          <div onClick={() => setOpen(false)} style={{ position: "fixed", inset: 0, zIndex: 39, cursor: "default" }} />
+          <div onClick={() => setOpen(false)} style={{ position: "fixed", inset: 0, zIndex: 999, cursor: "default" }} />
           <div
             style={{
-              position: "absolute",
-              top: 42,
-              left: 0,
-              right: 0,
+              position: "fixed",
+              top: anchor.top,
+              left: anchor.left,
+              width: anchor.width,
               minWidth: props.width,
               maxHeight: 280,
               overflowY: "auto",
@@ -305,7 +334,7 @@ export function Dropdown(props: {
               display: "flex",
               flexDirection: "column",
               gap: 2,
-              zIndex: 40,
+              zIndex: 1000,
             }}
           >
             {props.items.length === 0 && (
@@ -338,7 +367,8 @@ export function Dropdown(props: {
               </div>
             ))}
           </div>
-        </>
+        </>,
+        portalTarget,
       )}
     </div>
   );
